@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+option csharp_namespace = "BuildingBlocks.Grpc.Payment";
+
+package payment;
+
+service PaymentValidator {
+  rpc ValidatePayment (ValidatePaymentRequest) returns (ValidatePaymentReply);
+}
+
+message ValidatePaymentRequest {
+  reserved 6;
+  reserved "legacy_coupon_code";
+
+  string booking_id = 1;
+  string event_id = 2;
+  string user_id = 3;
+  int32 quantity = 4;
+  int64 total_amount_vnd = 5;
+}
+
+message ValidatePaymentReply {
+  bool approved = 1;
+  string transaction_reference = 2;
+  string message = 3;
+}

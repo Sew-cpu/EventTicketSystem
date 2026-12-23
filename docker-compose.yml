@@ -1,0 +1,149 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ets-postgres
+    environment:
+      POSTGRES_DB: event_tickets
+      POSTGRES_USER: ets_user
+      POSTGRES_PASSWORD: ets_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ets_user -d event_tickets"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ets-net
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: ets-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ets-net
+
+  payment-grpc:
+    build:
+      context: .
+      dockerfile: src/Payment.Grpc/Dockerfile
+    container_name: ets-payment-grpc
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5001
+    ports:
+      - "5001:5001"
+    networks:
+      - ets-net
+
+  ticket-api:
+    build:
+      context: .
+      dockerfile: src/Ticket.Api/Dockerfile
+    container_name: ets-ticket-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=event_tickets;Username=ets_user;Password=ets_password
+      RabbitMQ__Host: rabbitmq
+      RabbitMQ__Port: "5672"
+      RabbitMQ__Username: guest
+      RabbitMQ__Password: guest
+      Cors__AllowedOrigins__0: http://localhost:3000
+      Cors__AllowedOrigins__1: http://localhost:5173
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - ets-net
+
+  booking-worker:
+    build:
+      context: .
+      dockerfile: src/Booking.Worker/Dockerfile
+    container_name: ets-booking-worker
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=event_tickets;Username=ets_user;Password=ets_password
+      RabbitMQ__Host: rabbitmq
+      RabbitMQ__Port: "5672"
+      RabbitMQ__Username: guest
+      RabbitMQ__Password: guest
+      PaymentGrpc__Address: http://payment-grpc:5001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      payment-grpc:
+        condition: service_started
+      ticket-api:
+        condition: service_healthy
+    networks:
+      - ets-net
+
+  audit-worker:
+    build:
+      context: .
+      dockerfile: src/Audit.Worker/Dockerfile
+    container_name: ets-audit-worker
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=event_tickets;Username=ets_user;Password=ets_password
+      RabbitMQ__Host: rabbitmq
+      RabbitMQ__Port: "5672"
+      RabbitMQ__Username: guest
+      RabbitMQ__Password: guest
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      ticket-api:
+        condition: service_healthy
+    networks:
+      - ets-net
+
+  ticket-web:
+    build:
+      context: src/ticket-web
+      dockerfile: Dockerfile
+    container_name: ets-ticket-web
+    ports:
+      - "3000:80"
+    depends_on:
+      ticket-api:
+        condition: service_healthy
+    networks:
+      - ets-net
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  ets-net:
+    driver: bridge

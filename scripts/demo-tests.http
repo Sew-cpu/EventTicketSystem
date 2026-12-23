@@ -1,0 +1,106 @@
+### =========================================================================
+### VÉVIỆT — HỆ THỐNG ĐẶT VÉ SỰ KIỆN PHÂN TÁN (ĐỀ TÀI 03)
+### File kiểm thử nhanh REST API, Idempotency-Key, gRPC Limit & DLQ
+### =========================================================================
+
+@apiUrl = http://localhost:8080
+@webProxyUrl = http://localhost:3000/api
+@acousticEventId = 11111111-1111-1111-1111-111111111101
+@aiSummitEventId = 11111111-1111-1111-1111-111111111102
+@stadiumEventId = 11111111-1111-1111-1111-111111111103
+@userId = user-01
+
+### 1. Kiểm tra Liveness & Readiness của Ticket.Api
+GET {{apiUrl}}/health/live
+Accept: application/json
+
+###
+GET {{apiUrl}}/health/ready
+Accept: application/json
+
+### 2. Tra cứu danh sách sự kiện (tìm kiếm, lọc danh mục, sắp xếp, phân trang)
+GET {{apiUrl}}/events?page=1&pageSize=10&sortBy=date_asc
+Accept: application/json
+
+### 2b. Lọc sự kiện theo danh mục Âm nhạc
+GET {{apiUrl}}/events?category=Âm nhạc&sortBy=remaining_asc
+Accept: application/json
+
+### 3. Xem chi tiết 1 sự kiện (Đêm Nhạc Acoustic: Mùa Thu Hà Nội)
+GET {{apiUrl}}/events/{{acousticEventId}}
+Accept: application/json
+
+### 3b. Xem chi tiết sự kiện không tồn tại (Trả về 404 ProblemDetails chuẩn)
+GET {{apiUrl}}/events/99999999-9999-9999-9999-999999999999
+Accept: application/json
+
+### 4. Gửi yêu cầu đặt vé hợp lệ (Trả ngay 202 Accepted, xử lý bất đồng bộ qua RabbitMQ)
+# @name createBooking
+POST {{apiUrl}}/bookings
+Content-Type: application/json
+X-Correlation-Id: corr-demo-happy-path-01
+
+{
+  "eventId": "{{aiSummitEventId}}",
+  "userId": "{{userId}}",
+  "quantity": 2
+}
+
+### 5. Tra cứu trạng thái đơn đặt vé vừa tạo
+@bookingId = {{createBooking.response.body.bookingId}}
+GET {{apiUrl}}/bookings/{{bookingId}}
+Accept: application/json
+
+### 6. Tra cứu danh sách toàn bộ vé của người dùng Nguyễn Văn An (user-01)
+GET {{apiUrl}}/users/{{userId}}/bookings
+Accept: application/json
+
+### 7. KIỂM THỬ CHỐNG GỬI TRÙNG (IDEMPOTENCY-KEY) — Lần gửi 1
+POST {{apiUrl}}/bookings
+Content-Type: application/json
+Idempotency-Key: idem-demo-key-2026-001
+
+{
+  "eventId": "{{stadiumEventId}}",
+  "userId": "{{userId}}",
+  "quantity": 1
+}
+
+### 7b. KIỂM THỬ CHỐNG GỬI TRÙNG (IDEMPOTENCY-KEY) — Lần gửi 2 (cùng key -> trả đúng bookingId cũ, không tạo đơn mới)
+POST {{apiUrl}}/bookings
+Content-Type: application/json
+Idempotency-Key: idem-demo-key-2026-001
+
+{
+  "eventId": "{{stadiumEventId}}",
+  "userId": "{{userId}}",
+  "quantity": 1
+}
+
+### 8. KIỂM THỬ LỖI NGHIỆP VỤ TỪ PAYMENT.GRPC (quantity >= 99 -> Rejected kèm lý do tiếng Việt)
+# @name overLimitBooking
+POST {{apiUrl}}/bookings
+Content-Type: application/json
+X-Correlation-Id: corr-demo-grpc-limit-99
+
+{
+  "eventId": "{{stadiumEventId}}",
+  "userId": "{{userId}}",
+  "quantity": 99
+}
+
+### 8b. Kiểm tra đơn 99 vé bị Rejected với lý do từ Payment.Grpc
+@overLimitBookingId = {{overLimitBooking.response.body.bookingId}}
+GET {{apiUrl}}/bookings/{{overLimitBookingId}}
+Accept: application/json
+
+### 9. KIỂM THỬ DEAD-LETTER QUEUE (DLQ) — Đẩy message JSON hỏng vào q.booking.jobs -> tự vào q.booking.dlq
+POST {{apiUrl}}/debug/poison-booking
+X-Correlation-Id: corr-demo-poison-dlq-01
+
+### 10. Xem nhật ký kiểm toán độc lập do Audit.Worker ghi nhận
+GET {{apiUrl}}/audit-logs?limit=20
+Accept: application/json
+
+### 11. Khôi phục số lượng vé mẫu ban đầu (Đưa sự kiện Acoustic về lại còn 3 vé để diễn tập tranh chấp vé)
+POST {{apiUrl}}/debug/reset-demo
