@@ -74,6 +74,8 @@ public static class OperationalEndpoints
                 {
                     ev.RemainingTickets = template.RemainingTickets;
                     ev.TotalTickets = template.TotalTickets;
+                    ev.EventDate = template.EventDate;
+                    ev.EndDate = template.EndDate;
                 }
             }
 

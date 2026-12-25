@@ -85,7 +85,8 @@ docker compose ps
 
 | Thành phần | Địa chỉ truy cập | Mô tả |
 | :--- | :--- | :--- |
-| **Giao diện người dùng VéViệt** | http://localhost:3000 | Trang mua vé, Ví vé của tôi & Bảng Kiểm thử hệ thống (Việt hóa 100%) |
+| **Giao diện người dùng VéViệt** | http://localhost:3000 | Trang khám phá sự kiện, chi tiết `/events/{id}`, Checkout, Ví vé QR & Hủy vé |
+| **Chế độ Demo bảo vệ đồ án** | http://localhost:3000/?demo=1 | Bật bảng **Kiểm thử hệ thống** (10 luồng tranh vé, chống trùng, gRPC, DLQ), chuyển 3 tài khoản demo & hiện Correlation ID |
 | **Ticket.Api — Swagger UI** | http://localhost:8080/swagger | Tài liệu tương tác OpenAPI cho toàn bộ REST API |
 | **Kiểm tra sức khỏe (Readiness)** | http://localhost:8080/health/ready | Kiểm tra kết nối thực tế tới PostgreSQL và RabbitMQ |
 | **RabbitMQ Management UI** | http://localhost:15672 | Quản trị Queue, Exchange, DLQ (Tài khoản: `guest` / `guest`) |
@@ -127,10 +128,10 @@ docker compose ps
 
 ### Phần A — Trải nghiệm người dùng & 4 kịch bản tự động trên giao diện Web
 
-1. Mở trình duyệt tại **http://localhost:3000** (có thể mở 2 cửa sổ cạnh nhau để quan sát số vé nhảy trực tiếp qua SignalR).
-2. Tại trang **Khám phá sự kiện**, chọn một sự kiện, bấm **Xem chi tiết & Đặt vé**, chọn số lượng và bấm **Xác nhận đặt vé** -> Quan sát trạng thái chuyển trực tiếp từ *Đang chờ xác nhận* sang *Vé điện tử chính thức* và kiểm tra lại trong tab **Vé của tôi**.
-3. Chuyển sang tab **Kiểm thử hệ thống** trên thanh điều hướng và bấm lần lượt 4 nút kịch bản:
-   - **Mô phỏng 5 người cùng tranh 3 vé cuối**: Hệ thống bắn đồng thời 5 yêu cầu mua 1 vé vào sự kiện *Đêm Nhạc Acoustic: Mùa Thu Hà Nội* (còn 3 vé) -> Kết quả hiển thị trực quan: **đúng 3 đơn thành công, 2 đơn bị từ chối ("Sự kiện không đủ số lượng vé còn lại"), số vé còn lại về đúng 0 (không bao giờ âm)**.
+1. Mở trình duyệt tại **http://localhost:3000** (giao diện người dùng cuối mặc định đã ẩn toàn bộ công cụ kỹ thuật/demo).
+2. Thử tìm kiếm không dấu (`dem nhac`, `hoi thao`), lọc theo thành phố/khoảng giá, mở chi tiết sự kiện `/events/{id}` hoặc bấm **Xem nhanh**, chọn số lượng -> sang bước **Thanh toán (Checkout)** (nhập họ tên, email, SĐT 10 số, chọn phương thức thanh toán, đồng ý điều khoản) -> bấm **Xác nhận đặt vé** -> Quan sát trạng thái *Đang xử lý* tự động chuyển sang *Đã xác nhận* kèm **Mã QR vé điện tử**, tải ảnh vé PNG hoặc tải lịch `.ics`.
+3. **Bật Chế độ Demo để bảo vệ đồ án**: Truy cập **http://localhost:3000/?demo=1** (hoặc bấm nút **`Chế độ demo: Tắt -> Đang bật`** ở góc dưới cùng bên phải Footer). Chuyển sang tab **Kiểm thử hệ thống** trên thanh điều hướng và bấm lần lượt 4 nút kịch bản:
+   - **Chạy 10 luồng đồng thời tranh 3 vé cuối**: Hệ thống bắn đồng thời 10 luồng mua 1 vé vào sự kiện *Đêm nhạc Acoustic: Mùa thu Hà Nội* (còn 3 vé) -> Kết quả hiển thị trực quan: **đúng 3 đơn Đã xác nhận, 7 đơn Bị từ chối ("Sự kiện đã hết vé"), tồn vé về đúng 0 (0 oversell)**.
    - **Kiểm tra chống đặt trùng đơn**: Gửi 2 yêu cầu giống hệt nhau dùng chung mã định danh giao dịch -> Cả 2 lần nhận về cùng duy nhất 1 mã đơn.
    - **Kiểm tra giới hạn thanh toán nội bộ**: Gửi đơn đặt **99 vé** -> Dịch vụ `Payment.Grpc` trả `InvalidArgument` -> Đơn chuyển sang không thành công kèm đúng lý do *"Vượt quá hạn mức số lượng vé thanh toán cho phép"*.
    - **Gửi yêu cầu lỗi sang hàng đợi dự phòng**: Đẩy gói tin JSON hỏng vào `q.booking.jobs` -> Mở http://localhost:15672 (`guest` / `guest`) -> Vào tab **Queues and Streams** -> Kiểm tra `q.booking.dlq` tăng thêm 1 message, trong khi `Booking.Worker` vẫn hoạt động bình thường.

@@ -13,6 +13,7 @@ public sealed class MessageBrokerUnavailableException(string message, Exception?
 public interface IBookingJobPublisher
 {
     Task PublishBookingJobAsync(BookingJobMessage job, CancellationToken cancellationToken = default);
+    Task PublishDomainEventAsync(string routingKey, BookingOutcomePayload payload, string correlationId, CancellationToken cancellationToken = default);
     Task<Guid> PublishPoisonMessageAsync(string correlationId, CancellationToken cancellationToken = default);
 }
 
@@ -75,6 +76,53 @@ public sealed class BookingJobPublisher(
         }
     }
 
+    public async Task PublishDomainEventAsync(
+        string routingKey,
+        BookingOutcomePayload payload,
+        string correlationId,
+        CancellationToken cancellationToken = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+
+        var connection = await connectionProvider.GetConnectionAsync(timeoutCts.Token);
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: timeoutCts.Token);
+        await RabbitMqTopology.DeclareEventsExchangeAsync(channel, timeoutCts.Token);
+
+        var envelope = new DomainEventEnvelope<BookingOutcomePayload>
+        {
+            EventId = Guid.NewGuid(),
+            SchemaVersion = "1.0",
+            EventType = routingKey,
+            CorrelationId = correlationId,
+            OccurredAt = DateTimeOffset.UtcNow,
+            Payload = payload
+        };
+
+        var bodyBytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
+        var props = new BasicProperties
+        {
+            Persistent = true,
+            DeliveryMode = DeliveryModes.Persistent,
+            MessageId = envelope.EventId.ToString(),
+            CorrelationId = correlationId,
+            ContentType = "application/json",
+            Timestamp = new AmqpTimestamp(envelope.OccurredAt.ToUnixTimeSeconds()),
+            Headers = new Dictionary<string, object?>
+            {
+                [CorrelationConstants.HeaderName] = correlationId
+            }
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: RabbitMqTopology.BookingEventsExchange,
+            routingKey: routingKey,
+            mandatory: false,
+            basicProperties: props,
+            body: bodyBytes,
+            cancellationToken: timeoutCts.Token);
+    }
+
     public async Task<Guid> PublishPoisonMessageAsync(string correlationId, CancellationToken cancellationToken = default)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -91,7 +139,6 @@ public sealed class BookingJobPublisher(
             await using var channel = await connection.CreateChannelAsync(channelOptions, timeoutCts.Token);
             await RabbitMqTopology.DeclareWorkQueueAndDlxAsync(channel, timeoutCts.Token);
 
-            // Cố tình tạo JSON sai cú pháp để kiểm thử Dead-Letter Queue (q.booking.dlq)
             var malformedJson = $$"""{"broken_json": true, "messageId": "{{messageId}}", "bookingId": INVALID_JSON_PAYLOAD""";
             var payloadBytes = Encoding.UTF8.GetBytes(malformedJson);
 

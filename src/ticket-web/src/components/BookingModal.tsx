@@ -5,60 +5,88 @@ import {
   MapPin,
   Minus,
   Plus,
-  ShieldCheck,
-  CheckCircle2,
-  XCircle,
-  Loader2,
-  Copy,
-  Check,
+  ExternalLink,
   ArrowRight,
-  Ticket,
+  User,
 } from 'lucide-react';
-import { BookingDetail, EventItem, UserAccount } from '../types';
-import { EventCoverArt } from './EventCoverArt';
-import { StatusBadge } from './StatusBadge';
 import {
+  BookingDetail,
+  EventItem,
+  PolicyDocType,
+  UserAccount,
+} from '../types';
+import { EventCoverArt } from './EventCoverArt';
+import {
+  ORDER_SERVICE_FEE_VND,
   formatCurrencyVnd,
-  formatEventDateTime,
-  formatShortCode,
+  formatEventTimeRange,
   generateTransactionKey,
 } from '../utils/formatters';
+import { CheckoutFormSubmission, CheckoutPanel } from './CheckoutPanel';
 
 interface BookingModalProps {
   event: EventItem | null;
   currentUser: UserAccount;
+  isRealAuthenticated: boolean;
+  demoMode: boolean;
   activeBooking: BookingDetail | null;
   isSubmitting: boolean;
   submitError: string | null;
   onClose: () => void;
-  onSubmitBooking: (eventId: string, quantity: number, transactionKey: string) => void;
+  onOpenFullEventPage: (eventId: string) => void;
+  onSubmitBooking: (
+    eventId: string,
+    quantity: number,
+    transactionKey: string,
+    checkout: CheckoutFormSubmission
+  ) => void;
+  onOpenPolicy: (doc: PolicyDocType) => void;
   onGoToMyTickets: () => void;
 }
 
 export const BookingModal: React.FC<BookingModalProps> = ({
   event,
   currentUser,
+  isRealAuthenticated,
+  demoMode,
   activeBooking,
   isSubmitting,
   submitError,
   onClose,
+  onOpenFullEventPage,
   onSubmitBooking,
+  onOpenPolicy,
   onGoToMyTickets,
 }) => {
+  const [step, setStep] = useState<'overview' | 'checkout'>('overview');
   const [quantity, setQuantity] = useState(1);
-  const [transactionKey, setTransactionKey] = useState(() => generateTransactionKey('datve'));
-  const [copiedTrace, setCopiedTrace] = useState(false);
+  const [transactionKey, setTransactionKey] = useState(() =>
+    generateTransactionKey('datve')
+  );
 
   useEffect(() => {
     if (event) {
+      setStep('overview');
       setQuantity(1);
       setTransactionKey(generateTransactionKey('datve'));
-      setCopiedTrace(false);
     }
   }, [event?.id]);
 
+  // P0-6: Đóng modal bằng phím Escape
+  useEffect(() => {
+    if (!event) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [event, isSubmitting, onClose]);
+
   if (!event) return null;
 
+  const isUnavailable = event.remainingTickets <= 0 || event.isPastEvent;
   const maxAllowed = Math.max(1, Math.min(10, event.remainingTickets));
   const totalAmount = event.priceVnd * quantity;
 
@@ -72,286 +100,245 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     });
   };
 
-  const handleCopyTrace = async (code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedTrace(true);
-      setTimeout(() => setCopiedTrace(false), 2000);
-    } catch {
-      // Bỏ qua nếu trình duyệt chặn quyền sao chép
-    }
-  };
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-      <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
-        {/* Nút đóng */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Đóng hộp thoại"
-          className="absolute top-4 right-4 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center backdrop-blur-md transition-colors"
-        >
-          <X className="w-5 h-5" />
-        </button>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-sm"
+      onClick={() => {
+        if (!isSubmitting) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-booking-modal-title"
+    >
+      <div
+        className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Thanh đầu Modal cố định */}
+        <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
+            <span
+              className={`px-2.5 py-1 rounded-full ${
+                step === 'overview' && !activeBooking
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              1. Chọn vé
+            </span>
+            <span>→</span>
+            <span
+              className={`px-2.5 py-1 rounded-full ${
+                step === 'checkout' || activeBooking
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              2. Thanh toán & Nhận vé
+            </span>
+          </div>
 
-        <div className="overflow-y-auto">
-          <EventCoverArt
-            accentTheme={event.accentTheme}
-            category={event.category}
-            remainingTickets={event.remainingTickets}
-          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const id = event.id;
+                onClose();
+                onOpenFullEventPage(id);
+              }}
+              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
+            >
+              Trang chi tiết
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
 
-          <div className="p-6 space-y-5">
-            {/* Thông tin chi tiết sự kiện */}
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSubmitting}
+              aria-label="Đóng hộp thoại đặt vé"
+              className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Nội dung cuộn ở giữa */}
+        <div className="flex-1 overflow-y-auto">
+          {step === 'overview' && !activeBooking ? (
             <div>
-              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 leading-snug">
-                {event.title}
-              </h2>
-              <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-5 text-sm text-slate-600">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
-                  {formatEventDateTime(event.eventDate)}
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
-                  {event.venue}
-                </span>
-              </div>
-              <p className="mt-3 text-sm text-slate-600 leading-relaxed bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
-                {event.description}
-              </p>
-            </div>
+              <EventCoverArt
+                title={event.title}
+                venue={event.venue}
+                city={event.city}
+                imageUrl={event.imageUrl}
+                accentTheme={event.accentTheme}
+                category={event.category}
+                remainingTickets={event.remainingTickets}
+                isPastEvent={event.isPastEvent}
+                aspectClass="h-44 sm:h-52"
+              />
 
-            {/* Trạng thái sau khi đã bấm gửi yêu cầu đặt vé */}
-            {activeBooking ? (
-              <div className="space-y-4">
-                {activeBooking.status === 'Pending' && (
-                  <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/70 p-5 text-center space-y-3">
-                    <div className="w-12 h-12 mx-auto rounded-full bg-amber-100 flex items-center justify-center">
-                      <Loader2 className="w-6 h-6 text-amber-600 animate-spin" />
-                    </div>
-                    <StatusBadge status="Pending" />
-                    <p className="text-sm text-amber-900 font-medium">
-                      Hệ thống đang xác thực thanh toán và giữ chỗ vé cho bạn...
-                    </p>
-                    <p className="text-xs text-amber-700">
-                      Mã đơn vé: <span className="font-mono font-bold">#{formatShortCode(activeBooking.bookingId)}</span> · Người đặt:{' '}
-                      <span className="font-semibold">{currentUser.fullName}</span>
-                    </p>
-                  </div>
-                )}
-
-                {activeBooking.status === 'Confirmed' && (
-                  <div className="rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-teal-50 p-5 space-y-4 shadow-sm">
-                    <div className="flex items-center justify-between flex-wrap gap-2 border-b border-dashed border-emerald-200 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-                          <Ticket className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wider">
-                            Vé điện tử chính thức
-                          </p>
-                          <p className="text-sm font-bold text-slate-900">
-                            Mã đơn #{formatShortCode(activeBooking.bookingId)}
-                          </p>
-                        </div>
-                      </div>
-                      <StatusBadge status="Confirmed" size="sm" />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 text-sm">
-                      <div className="bg-white/80 p-3 rounded-xl border border-emerald-100">
-                        <p className="text-xs text-slate-500">Người sở hữu vé</p>
-                        <p className="font-bold text-slate-900 mt-0.5">{currentUser.fullName}</p>
-                      </div>
-                      <div className="bg-white/80 p-3 rounded-xl border border-emerald-100">
-                        <p className="text-xs text-slate-500">Số lượng vé</p>
-                        <p className="font-bold text-slate-900 mt-0.5">{activeBooking.quantity} vé</p>
-                      </div>
-                      <div className="bg-white/80 p-3 rounded-xl border border-emerald-100 col-span-2 flex items-center justify-between">
-                        <span className="text-xs text-slate-500">Tổng thanh toán</span>
-                        <span className="text-lg font-extrabold text-emerald-700">
-                          {formatCurrencyVnd(activeBooking.totalAmountVnd)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-                      <span>Mã truy vết: {activeBooking.correlationId}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyTrace(activeBooking.correlationId)}
-                        className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-semibold"
-                      >
-                        {copiedTrace ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" /> Đã sao chép
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" /> Sao chép mã truy vết
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {activeBooking.status === 'Rejected' && (
-                  <div className="rounded-2xl border-2 border-rose-200 bg-rose-50/80 p-5 space-y-3">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <StatusBadge status="Rejected" />
-                      <span className="text-xs font-mono text-rose-700 font-semibold">
-                        Mã đơn #{formatShortCode(activeBooking.bookingId)}
-                      </span>
-                    </div>
-                    <div className="bg-white rounded-xl p-3.5 border border-rose-200 flex items-start gap-2.5">
-                      <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="text-xs font-semibold text-rose-800">Lý do không thành công:</p>
-                        <p className="text-sm font-bold text-rose-700 mt-0.5">
-                          {activeBooking.failureReason || 'Yêu cầu đặt vé không đáp ứng điều kiện xác nhận.'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={onGoToMyTickets}
-                    className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
+              <div className="p-5 sm:p-6 space-y-4">
+                <div>
+                  <h2
+                    id="quick-booking-modal-title"
+                    className="text-xl sm:text-2xl font-extrabold text-slate-900 leading-snug"
                   >
-                    Xem trong Vé của tôi
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-5 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-colors"
-                  >
-                    Đóng
-                  </button>
+                    {event.title}
+                  </h2>
+
+                  <div className="mt-2.5 space-y-1.5 text-sm text-slate-600">
+                    <p className="flex items-center gap-2 font-medium">
+                      <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
+                      {formatEventTimeRange(event.eventDate, event.endDate)}
+                    </p>
+                    <p className="flex items-center gap-2 font-medium">
+                      <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+                      {event.venue} — {event.addressDetail}
+                    </p>
+                    {event.organizer && (
+                      <p className="flex items-center gap-2 text-slate-500">
+                        <User className="w-4 h-4 text-emerald-600 shrink-0" />
+                        Đơn vị tổ chức: {event.organizer}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              /* Biểu mẫu chọn số lượng & đặt vé */
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+
+                <p className="text-sm text-slate-600 leading-relaxed bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+                  {event.description}
+                </p>
+
+                <div className="grid grid-cols-2 gap-3 bg-emerald-50/50 p-3.5 rounded-2xl border border-emerald-100">
                   <div>
-                    <p className="text-xs text-slate-500 font-medium">Giá vé niêm yết</p>
-                    <p className="text-lg font-extrabold text-slate-900 mt-0.5">
+                    <p className="text-xs text-slate-500 font-medium">Giá vé</p>
+                    <p className="text-lg font-extrabold text-emerald-700">
                       {formatCurrencyVnd(event.priceVnd)}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-xs text-slate-500 font-medium">Số vé còn lại thực tế</p>
+                    <p className="text-xs text-slate-500 font-medium">Số vé còn lại</p>
                     <p
-                      className={`text-lg font-extrabold mt-0.5 ${
+                      className={`text-lg font-extrabold ${
                         event.remainingTickets <= 0
                           ? 'text-rose-600'
                           : event.remainingTickets <= 5
-                          ? 'text-amber-600'
-                          : 'text-emerald-600'
+                          ? 'text-amber-700'
+                          : 'text-slate-900'
                       }`}
                     >
                       Còn {event.remainingTickets} / {event.totalTickets} vé
                     </p>
                   </div>
                 </div>
+              </div>
+            </div>
+          ) : (
+            <div className="p-5 sm:p-6">
+              <h2 id="quick-booking-modal-title" className="sr-only">
+                Thanh toán đặt vé {event.title}
+              </h2>
+              <CheckoutPanel
+                event={event}
+                quantity={quantity}
+                defaultUser={currentUser}
+                isRealAuthenticated={isRealAuthenticated}
+                demoMode={demoMode}
+                activeBooking={activeBooking}
+                isSubmitting={isSubmitting}
+                submitError={submitError}
+                onBackToQuantity={
+                  activeBooking ? undefined : () => setStep('overview')
+                }
+                onConfirmCheckout={(form) =>
+                  onSubmitBooking(event.id, quantity, transactionKey, form)
+                }
+                onOpenPolicy={onOpenPolicy}
+                onGoToMyTickets={onGoToMyTickets}
+              />
+            </div>
+          )}
+        </div>
 
-                {event.remainingTickets > 0 ? (
-                  <>
-                    <div className="flex items-center justify-between p-4 rounded-2xl border border-slate-200 bg-white">
-                      <div>
-                        <p className="text-sm font-bold text-slate-900">Chọn số lượng vé</p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Đặt cho tài khoản: <span className="font-semibold text-slate-700">{currentUser.fullName}</span>
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => handleAdjustQuantity(-1)}
-                          disabled={quantity <= 1 || isSubmitting}
-                          aria-label="Giảm số lượng"
-                          className="w-9 h-9 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                        >
-                          <Minus className="w-4 h-4" />
-                        </button>
-                        <span className="w-8 text-center text-lg font-extrabold text-slate-900">
-                          {quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleAdjustQuantity(1)}
-                          disabled={quantity >= maxAllowed || isSubmitting}
-                          aria-label="Tăng số lượng"
-                          className="w-9 h-9 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between px-4 py-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
-                      <span className="text-sm font-bold text-emerald-950">Tổng thanh toán</span>
-                      <span className="text-2xl font-extrabold text-emerald-700">
-                        {formatCurrencyVnd(totalAmount)}
-                      </span>
-                    </div>
-
-                    {submitError && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 font-medium flex items-start gap-2">
-                        <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <span>{submitError}</span>
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        Tự động bảo vệ chống tạo đơn trùng khi bấm đúp hoặc mạng chập chờn.
-                      </span>
-                    </div>
-
+        {/* P0-6: Sticky CTA Footer cố định ở đáy Modal khi ở Bước 1 — luôn trong tầm mắt không cần cuộn */}
+        {step === 'overview' && !activeBooking && (
+          <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-4 shadow-[0_-6px_20px_rgba(15,23,42,0.06)]">
+            {isUnavailable ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <p className="text-sm font-extrabold text-slate-800">
+                    {event.isPastEvent
+                      ? 'Sự kiện này đã diễn ra'
+                      : 'Sự kiện hiện đã bán hết vé'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {event.isPastEvent
+                      ? 'Hệ thống đã đóng cổng đặt vé cho sự kiện đã kết thúc.'
+                      : 'Toàn bộ vé của sự kiện đã có người đặt hết.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled
+                  className="px-5 py-3 rounded-2xl bg-slate-200 text-slate-500 font-bold text-sm cursor-not-allowed whitespace-nowrap"
+                >
+                  {event.isPastEvent ? 'Đã diễn ra' : 'Hết vé'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center justify-between sm:justify-start gap-4">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={isSubmitting}
-                      onClick={() => onSubmitBooking(event.id, quantity, transactionKey)}
-                      className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-60 text-white font-bold text-base shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 transition-all"
+                      onClick={() => handleAdjustQuantity(-1)}
+                      disabled={quantity <= 1}
+                      aria-label="Giảm số lượng vé"
+                      className="w-10 h-10 rounded-xl border border-slate-300 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                     >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 className="w-5 h-5 animate-spin" />
-                          Đang gửi yêu cầu đặt vé...
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 className="w-5 h-5" />
-                          Xác nhận đặt vé · {formatCurrencyVnd(totalAmount)}
-                        </>
-                      )}
+                      <Minus className="w-4 h-4" />
                     </button>
-                  </>
-                ) : (
-                  <div className="p-5 rounded-2xl bg-slate-100 border border-slate-200 text-center space-y-2">
-                    <p className="text-base font-bold text-slate-800">
-                      Sự kiện này hiện đã bán hết toàn bộ vé
+                    <span
+                      aria-live="polite"
+                      className="w-9 text-center text-lg font-extrabold text-slate-900"
+                    >
+                      {quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAdjustQuantity(1)}
+                      disabled={quantity >= maxAllowed}
+                      aria-label="Tăng số lượng vé"
+                      className="w-10 h-10 rounded-xl border border-slate-300 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div>
+                    <p className="text-xs text-slate-600 font-medium">
+                      Tạm tính ({quantity} vé · chưa gồm {formatCurrencyVnd(ORDER_SERVICE_FEE_VND)} phí đơn)
                     </p>
-                    <p className="text-xs text-slate-500">
-                      Vui lòng khám phá các sự kiện hấp dẫn khác đang mở bán trên VéViệt.
+                    <p className="text-lg font-extrabold text-emerald-700">
+                      {formatCurrencyVnd(totalAmount)}
                     </p>
                   </div>
-                )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setStep('checkout')}
+                  className="min-h-[46px] px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/25 inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                  Tiếp tục thanh toán
+                  <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
             )}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

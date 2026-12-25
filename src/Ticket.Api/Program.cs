@@ -26,6 +26,7 @@ builder.Configuration.GetSection(RabbitMqOptions.SectionName).Bind(rabbitOptions
 builder.Services.AddSingleton(rabbitOptions);
 builder.Services.AddSingleton<RabbitMqConnectionProvider>();
 builder.Services.AddSingleton<IBookingJobPublisher, BookingJobPublisher>();
+builder.Services.AddSingleton<AuthTokenService>();
 builder.Services.AddSignalR();
 builder.Services.AddHostedService<SignalRUpdatesConsumerService>();
 
@@ -89,6 +90,7 @@ app.UseSwaggerUI(c =>
     c.DocumentTitle = "VéViệt API — Swagger";
 });
 
+app.MapAuthEndpoints();
 app.MapEventEndpoints();
 app.MapBookingEndpoints();
 app.MapOperationalEndpoints();

@@ -14,6 +14,7 @@ public static class RabbitMqTopology
     public const string BookingEventsExchange = "ex.booking.events";
     public const string RoutingKeyBookingConfirmed = "booking.confirmed";
     public const string RoutingKeyBookingRejected = "booking.rejected";
+    public const string RoutingKeyBookingCancelled = "booking.cancelled";
 
     public const string AuditLogsQueue = "q.audit.logs";
     public const string AuditBindingKey = "booking.#";

@@ -358,8 +358,16 @@ public sealed class BookingJobConsumerService(
             }
             else
             {
+                var currentRemaining = await db.Events
+                    .AsNoTracking()
+                    .Where(e => e.Id == job.EventId)
+                    .Select(e => e.RemainingTickets)
+                    .FirstOrDefaultAsync(ct);
+
                 booking.Status = BookingStatuses.Rejected;
-                booking.FailureReason = "Sự kiện không đủ số lượng vé còn lại";
+                booking.FailureReason = currentRemaining <= 0
+                    ? "Sự kiện đã hết vé"
+                    : $"Số lượng đặt ({job.Quantity} vé) vượt quá số vé còn lại ({currentRemaining} vé)";
                 booking.UpdatedAt = DateTimeOffset.UtcNow;
             }
         }

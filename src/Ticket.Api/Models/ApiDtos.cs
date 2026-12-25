@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+using BuildingBlocks.Contracts;
 using BuildingBlocks.Persistence;
 
 namespace Ticket.Api.Models;
@@ -8,30 +10,48 @@ public sealed record EventDto
     public required string Title { get; init; }
     public required string Category { get; init; }
     public required string Description { get; init; }
+    public required string City { get; init; }
     public required string Venue { get; init; }
+    public required string AddressDetail { get; init; }
+    public required string Organizer { get; init; }
+    public required string ScheduleSummary { get; init; }
+    public required string ImageUrl { get; init; }
     public required DateTimeOffset EventDate { get; init; }
+    public DateTimeOffset? EndDate { get; init; }
     public required decimal PriceVnd { get; init; }
     public required int TotalTickets { get; init; }
     public required int RemainingTickets { get; init; }
     public required string AccentTheme { get; init; }
     public required bool IsAlmostSoldOut { get; init; }
     public required bool IsSoldOut { get; init; }
+    public required bool IsPastEvent { get; init; }
 
-    public static EventDto FromEntity(EventEntity entity) => new()
+    public static EventDto FromEntity(EventEntity entity)
     {
-        Id = entity.Id,
-        Title = entity.Title,
-        Category = entity.Category,
-        Description = entity.Description,
-        Venue = entity.Venue,
-        EventDate = entity.EventDate,
-        PriceVnd = entity.PriceVnd,
-        TotalTickets = entity.TotalTickets,
-        RemainingTickets = entity.RemainingTickets,
-        AccentTheme = entity.AccentTheme,
-        IsAlmostSoldOut = entity.RemainingTickets > 0 && entity.RemainingTickets <= 5,
-        IsSoldOut = entity.RemainingTickets <= 0
-    };
+        var now = DateTimeOffset.UtcNow;
+        return new EventDto
+        {
+            Id = entity.Id,
+            Title = entity.Title,
+            Category = entity.Category,
+            Description = entity.Description,
+            City = string.IsNullOrWhiteSpace(entity.City) ? "Hà Nội" : entity.City,
+            Venue = entity.Venue,
+            AddressDetail = string.IsNullOrWhiteSpace(entity.AddressDetail) ? entity.Venue : entity.AddressDetail,
+            Organizer = string.IsNullOrWhiteSpace(entity.Organizer) ? "VéViệt Live" : entity.Organizer,
+            ScheduleSummary = entity.ScheduleSummary,
+            ImageUrl = entity.ImageUrl,
+            EventDate = entity.EventDate,
+            EndDate = entity.EndDate,
+            PriceVnd = entity.PriceVnd,
+            TotalTickets = entity.TotalTickets,
+            RemainingTickets = Math.Max(0, entity.RemainingTickets),
+            AccentTheme = entity.AccentTheme,
+            IsAlmostSoldOut = entity.RemainingTickets > 0 && entity.RemainingTickets <= 5,
+            IsSoldOut = entity.RemainingTickets <= 0,
+            IsPastEvent = entity.EventDate <= now
+        };
+    }
 }
 
 public sealed record PagedResponse<T>
@@ -43,11 +63,24 @@ public sealed record PagedResponse<T>
     public required int TotalPages { get; init; }
 }
 
+public static partial class InputValidators
+{
+    [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.CultureInvariant)]
+    public static partial Regex EmailRegex();
+
+    [GeneratedRegex(@"^0\d{9}$", RegexOptions.CultureInvariant)]
+    public static partial Regex VietnamPhoneRegex();
+}
+
 public sealed record CreateBookingRequest
 {
     public Guid EventId { get; init; }
     public string UserId { get; init; } = string.Empty;
     public int Quantity { get; init; }
+    public string? CustomerName { get; init; }
+    public string? CustomerEmail { get; init; }
+    public string? CustomerPhone { get; init; }
+    public string? PaymentMethod { get; init; }
 
     public Dictionary<string, string[]> Validate()
     {
@@ -60,7 +93,7 @@ public sealed record CreateBookingRequest
 
         if (string.IsNullOrWhiteSpace(UserId))
         {
-            errors["userId"] = ["Mã người dùng không được để trống."];
+            errors["userId"] = ["Thông tin tài khoản đặt vé không được để trống."];
         }
         else if (UserId.Trim().Length > 100)
         {
@@ -76,20 +109,40 @@ public sealed record CreateBookingRequest
             errors["quantity"] = ["Số lượng vé trong một yêu cầu không được vượt quá 500."];
         }
 
+        if (CustomerEmail is not null && !string.IsNullOrWhiteSpace(CustomerEmail) &&
+            !InputValidators.EmailRegex().IsMatch(CustomerEmail.Trim()))
+        {
+            errors["customerEmail"] = ["Địa chỉ email không đúng định dạng."];
+        }
+
+        if (CustomerPhone is not null && !string.IsNullOrWhiteSpace(CustomerPhone) &&
+            !InputValidators.VietnamPhoneRegex().IsMatch(CustomerPhone.Trim()))
+        {
+            errors["customerPhone"] = ["Số điện thoại phải gồm đúng 10 chữ số và bắt đầu bằng số 0."];
+        }
+
         return errors;
     }
+}
+
+public static class BookingFeePolicy
+{
+    public const decimal OrderServiceFeeVnd = 15_000m;
 }
 
 public sealed record CreateBookingAcceptedDto
 {
     public required Guid BookingId { get; init; }
+    public required string TicketCode { get; init; }
     public required Guid EventId { get; init; }
     public required string EventTitle { get; init; }
     public required string UserId { get; init; }
     public required int Quantity { get; init; }
+    public required decimal ServiceFeeVnd { get; init; }
     public required decimal TotalAmountVnd { get; init; }
     public required string Status { get; init; }
     public string? FailureReason { get; init; }
+    public string? PaymentMethod { get; init; }
     public required string CorrelationId { get; init; }
     public required bool IsIdempotentReplay { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
@@ -98,41 +151,152 @@ public sealed record CreateBookingAcceptedDto
 public sealed record BookingDetailDto
 {
     public required Guid BookingId { get; init; }
+    public required string TicketCode { get; init; }
     public required Guid EventId { get; init; }
     public required string EventTitle { get; init; }
     public required string Category { get; init; }
+    public required string City { get; init; }
     public required string Venue { get; init; }
+    public required string AddressDetail { get; init; }
     public required DateTimeOffset EventDate { get; init; }
+    public DateTimeOffset? EndDate { get; init; }
     public required string AccentTheme { get; init; }
+    public required string ImageUrl { get; init; }
     public required string UserId { get; init; }
     public required int Quantity { get; init; }
     public required decimal UnitPriceVnd { get; init; }
+    public required decimal ServiceFeeVnd { get; init; }
     public required decimal TotalAmountVnd { get; init; }
     public required string Status { get; init; }
     public string? FailureReason { get; init; }
+    public string? CustomerName { get; init; }
+    public string? CustomerEmail { get; init; }
+    public string? CustomerPhone { get; init; }
+    public string? PaymentMethod { get; init; }
+    public required bool CanCancel { get; init; }
     public required string CorrelationId { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
 
-    public static BookingDetailDto FromEntity(BookingEntity entity) => new()
+    public static BookingDetailDto FromEntity(BookingEntity entity)
     {
-        BookingId = entity.Id,
-        EventId = entity.EventId,
-        EventTitle = entity.Event?.Title ?? string.Empty,
-        Category = entity.Event?.Category ?? string.Empty,
-        Venue = entity.Event?.Venue ?? string.Empty,
-        EventDate = entity.Event?.EventDate ?? entity.CreatedAt,
-        AccentTheme = entity.Event?.AccentTheme ?? "amber-acoustic",
-        UserId = entity.UserId,
-        Quantity = entity.Quantity,
-        UnitPriceVnd = entity.UnitPriceVnd,
-        TotalAmountVnd = entity.TotalAmountVnd,
-        Status = entity.Status,
-        FailureReason = entity.FailureReason,
-        CorrelationId = entity.CorrelationId,
-        CreatedAt = entity.CreatedAt,
-        UpdatedAt = entity.UpdatedAt
+        var evDate = entity.Event?.EventDate ?? entity.CreatedAt;
+        var canCancel = (entity.Status == BookingStatuses.Pending || entity.Status == BookingStatuses.Confirmed)
+                        && evDate > DateTimeOffset.UtcNow.AddHours(24);
+
+        var fallbackCode = $"VV-{entity.Id.ToString("N")[..8].ToUpperInvariant()}";
+
+        return new BookingDetailDto
+        {
+            BookingId = entity.Id,
+            TicketCode = string.IsNullOrWhiteSpace(entity.TicketCode) ? fallbackCode : entity.TicketCode!,
+            EventId = entity.EventId,
+            EventTitle = entity.Event?.Title ?? string.Empty,
+            Category = entity.Event?.Category ?? string.Empty,
+            City = string.IsNullOrWhiteSpace(entity.Event?.City) ? "Hà Nội" : entity.Event!.City,
+            Venue = entity.Event?.Venue ?? string.Empty,
+            AddressDetail = string.IsNullOrWhiteSpace(entity.Event?.AddressDetail)
+                ? (entity.Event?.Venue ?? string.Empty)
+                : entity.Event!.AddressDetail,
+            EventDate = evDate,
+            EndDate = entity.Event?.EndDate,
+            AccentTheme = entity.Event?.AccentTheme ?? "amber-acoustic",
+            ImageUrl = entity.Event?.ImageUrl ?? string.Empty,
+            UserId = entity.UserId,
+            Quantity = entity.Quantity,
+            UnitPriceVnd = entity.UnitPriceVnd,
+            ServiceFeeVnd = entity.ServiceFeeVnd,
+            TotalAmountVnd = entity.TotalAmountVnd,
+            Status = entity.Status,
+            FailureReason = entity.FailureReason,
+            CustomerName = entity.CustomerName,
+            CustomerEmail = entity.CustomerEmail,
+            CustomerPhone = entity.CustomerPhone,
+            PaymentMethod = entity.PaymentMethod,
+            CanCancel = canCancel,
+            CorrelationId = entity.CorrelationId,
+            CreatedAt = entity.CreatedAt,
+            UpdatedAt = entity.UpdatedAt
+        };
+    }
+}
+
+public sealed record UserProfileDto
+{
+    public required string Id { get; init; }
+    public required string FullName { get; init; }
+    public required string Email { get; init; }
+    public required string Phone { get; init; }
+    public required bool IsDemoAccount { get; init; }
+
+    public static UserProfileDto FromEntity(UserEntity entity) => new()
+    {
+        Id = entity.Id,
+        FullName = entity.FullName,
+        Email = entity.Email,
+        Phone = entity.Phone,
+        IsDemoAccount = entity.IsDemoAccount
     };
+}
+
+public sealed record AuthResponseDto
+{
+    public required string AccessToken { get; init; }
+    public required UserProfileDto User { get; init; }
+}
+
+public sealed record RegisterUserRequest
+{
+    public string FullName { get; init; } = string.Empty;
+    public string Email { get; init; } = string.Empty;
+    public string Phone { get; init; } = string.Empty;
+    public string Password { get; init; } = string.Empty;
+
+    public Dictionary<string, string[]> Validate()
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrWhiteSpace(FullName) || FullName.Trim().Length < 2)
+            errors["fullName"] = ["Vui lòng nhập họ và tên đầy đủ (tối thiểu 2 ký tự)."];
+
+        if (string.IsNullOrWhiteSpace(Email) || !InputValidators.EmailRegex().IsMatch(Email.Trim()))
+            errors["email"] = ["Vui lòng nhập địa chỉ email hợp lệ."];
+
+        if (string.IsNullOrWhiteSpace(Phone) || !InputValidators.VietnamPhoneRegex().IsMatch(Phone.Trim()))
+            errors["phone"] = ["Số điện thoại phải gồm đúng 10 chữ số và bắt đầu bằng số 0."];
+
+        if (string.IsNullOrWhiteSpace(Password) || Password.Length < 6)
+            errors["password"] = ["Mật khẩu phải có ít nhất 6 ký tự."];
+
+        return errors;
+    }
+}
+
+public sealed record LoginUserRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Password { get; init; } = string.Empty;
+}
+
+public sealed record ResetPasswordRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Phone { get; init; } = string.Empty;
+    public string NewPassword { get; init; } = string.Empty;
+
+    public Dictionary<string, string[]> Validate()
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrWhiteSpace(Email) || !InputValidators.EmailRegex().IsMatch(Email.Trim()))
+            errors["email"] = ["Vui lòng nhập địa chỉ email đã đăng ký."];
+
+        if (string.IsNullOrWhiteSpace(Phone) || !InputValidators.VietnamPhoneRegex().IsMatch(Phone.Trim()))
+            errors["phone"] = ["Số điện thoại xác nhận phải gồm 10 chữ số bắt đầu bằng số 0."];
+
+        if (string.IsNullOrWhiteSpace(NewPassword) || NewPassword.Length < 6)
+            errors["newPassword"] = ["Mật khẩu mới phải có ít nhất 6 ký tự."];
+
+        return errors;
+    }
 }
 
 public sealed record AuditLogDto

@@ -35,8 +35,8 @@ import {
 import {
   formatCurrencyVnd,
   formatFullTimestamp,
-  formatShortCode,
   generateTransactionKey,
+  getUnifiedOrderCode,
   getUserVietnameseName,
 } from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
@@ -63,8 +63,8 @@ interface RaceTestResult {
 
 interface DuplicateTestResult {
   transactionKey: string;
-  firstBookingId: string;
-  secondBookingId: string;
+  firstOrderCode: string;
+  secondOrderCode: string;
   isSameSingleOrder: boolean;
   secondMarkedReplay: boolean;
   correlationId: string;
@@ -81,7 +81,10 @@ interface PoisonQueueResult {
   message: string;
 }
 
-async function waitBookingFinalized(bookingId: string, maxWaitMs = 6000): Promise<BookingDetail> {
+async function waitBookingFinalized(
+  bookingId: string,
+  maxWaitMs = 7500
+): Promise<BookingDetail> {
   const started = Date.now();
   let latest = await fetchBookingById(bookingId);
   while (latest.status === 'Pending' && Date.now() - started < maxWaitMs) {
@@ -144,26 +147,30 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
       await resetDemoTickets();
       await onRefreshAllData();
     } catch (err) {
-      setScenarioError(err instanceof Error ? err.message : 'Không thể khôi phục dữ liệu mẫu.');
+      setScenarioError(
+        err instanceof Error ? err.message : 'Không thể khôi phục dữ liệu mẫu.'
+      );
     } finally {
       setResettingDemo(false);
     }
   };
 
-  // Kịch bản 1: 5 người cùng tranh 3 vé cuối
+  // Kịch bản 1: 10 luồng đồng thời cùng tranh 3 vé cuối (Mục 6.3)
   const handleRunRaceConditionTest = async () => {
     setRunningScenario('race');
     setScenarioError(null);
     setRaceResult(null);
 
     try {
-      // Đảm bảo sự kiện Đêm Nhạc Acoustic có đúng 3 vé còn lại trước khi bắn 5 yêu cầu đồng thời
       const currentAcoustic = await fetchEventById(ACOUSTIC_EVENT_ID);
       if (currentAcoustic.remainingTickets !== 3) {
         await resetDemoTickets();
       }
 
-      const contenders = ['user-01', 'user-02', 'user-03', 'user-04', 'user-05'];
+      const contenders = Array.from({ length: 10 }, (_, idx) =>
+        `user-${String(idx + 1).padStart(2, '0')}`
+      );
+
       const acceptedResponses = await Promise.all(
         contenders.map((uid) =>
           createBooking(
@@ -172,7 +179,8 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               userId: uid,
               quantity: 1,
             },
-            generateTransactionKey(`tranhve-${uid}`)
+            generateTransactionKey(`tranh10luong-${uid}`),
+            null
           )
         )
       );
@@ -208,7 +216,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
 
     try {
       const targetEvent =
-        events.find((e) => e.remainingTickets >= 5) ??
+        events.find((e) => e.remainingTickets >= 5 && !e.isPastEvent) ??
         events.find((e) => e.id === FALLBACK_LARGE_EVENT_ID) ??
         events[0];
 
@@ -227,8 +235,8 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
 
       setDupResult({
         transactionKey: sharedKey,
-        firstBookingId: first.bookingId,
-        secondBookingId: second.bookingId,
+        firstOrderCode: getUnifiedOrderCode(first),
+        secondOrderCode: getUnifiedOrderCode(second),
         isSameSingleOrder: first.bookingId === second.bookingId,
         secondMarkedReplay: second.isIdempotentReplay,
         correlationId: first.correlationId,
@@ -292,7 +300,11 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
     }
   };
 
-  const renderComponentHealth = (label: string, status: string | undefined, icon: React.ReactNode) => {
+  const renderComponentHealth = (
+    label: string,
+    status: string | undefined,
+    icon: React.ReactNode
+  ) => {
     const ok = status === 'Healthy';
     return (
       <div
@@ -332,15 +344,15 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
       <section className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800 bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
               <Activity className="w-3.5 h-3.5" />
-              Bảng điều khiển trình diễn & bảo vệ đồ án
+              Chế độ Demo bảo vệ đồ án (?demo=1)
             </span>
             <h1 className="text-2xl font-extrabold text-slate-900 mt-2">
-              Tình trạng máy chủ & Kiểm thử chịu tải phân tán
+              Bảng điều khiển kiểm thử hệ thống phân tán
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Kiểm chứng trực tiếp tính nguyên tử khi tranh chấp vé, chống gửi trùng đơn, hạn mức thanh toán nội bộ và cô lập thông điệp lỗi.
+              Công cụ dành riêng cho buổi demo trên lớp: mô phỏng 10 luồng đồng thời tranh vé cuối, chống gửi trùng, hạn mức gRPC, DLQ và nhật ký truy vết.
             </p>
           </div>
 
@@ -352,7 +364,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs sm:text-sm font-bold transition-colors disabled:opacity-50"
             >
               <RotateCcw className={`w-4 h-4 ${resettingDemo ? 'animate-spin' : ''}`} />
-              Khôi phục số vé mẫu
+              Đặt lại dữ liệu mẫu
             </button>
 
             <button
@@ -361,7 +373,9 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               disabled={checkingHealth}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold transition-colors"
             >
-              <RefreshCw className={`w-4 h-4 ${checkingHealth ? 'animate-spin text-emerald-600' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${checkingHealth ? 'animate-spin text-emerald-600' : ''}`}
+              />
               Kiểm tra kết nối
             </button>
           </div>
@@ -369,24 +383,23 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {renderComponentHealth(
-            'Máy chủ Đặt vé',
+            'Máy chủ Đặt vé (Ticket.Api)',
             health?.components.apiServer.status ?? 'Healthy',
             <Server className="w-5 h-5" />
           )}
           {renderComponentHealth(
-            'Cơ sở dữ liệu',
+            'Cơ sở dữ liệu (PostgreSQL)',
             health?.components.database.status ?? 'Healthy',
             <Database className="w-5 h-5" />
           )}
           {renderComponentHealth(
-            'Hàng đợi xử lý',
+            'Hàng đợi tin nhắn (RabbitMQ)',
             health?.components.messageBroker.status ?? 'Healthy',
             <Layers className="w-5 h-5" />
           )}
         </div>
       </section>
 
-      {/* Thông báo lỗi chung nếu có */}
       {scenarioError && (
         <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-3 text-rose-800">
           <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
@@ -397,19 +410,19 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
         </div>
       )}
 
-      {/* Khu vực 2: 4 Kịch bản mô phỏng nhanh (1 bấm ăn ngay) */}
+      {/* Khu vực 2: 4 Kịch bản mô phỏng nhanh */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Kịch bản 1 */}
+        {/* Kịch bản 1: 10 luồng đồng thời */}
         <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between space-y-5">
           <div className="space-y-2">
             <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center">
               <Users className="w-5 h-5" />
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              1. Chống bán lố vé khi tranh chấp đồng thời
+              1. Kiểm thử 10 luồng đồng thời tranh 3 vé cuối
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Đưa sự kiện <span className="font-semibold text-slate-800">Đêm Nhạc Acoustic: Mùa Thu Hà Nội</span> về đúng 3 vé cuối, sau đó gửi đồng thời 5 yêu cầu mua 1 vé cùng một thời điểm để kiểm chứng khóa trừ vé nguyên tử.
+              Đưa sự kiện <span className="font-semibold text-slate-800">Đêm nhạc Acoustic: Mùa thu Hà Nội</span> về đúng 3 vé còn lại, sau đó bắn đồng thời 10 luồng mua vé để chứng minh không bán lố (0 oversell).
             </p>
           </div>
 
@@ -423,10 +436,10 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               {runningScenario === 'race' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang gửi đồng thời 5 yêu cầu đặt vé...
+                  Đang chạy 10 luồng đặt vé đồng thời…
                 </>
               ) : (
-                'Mô phỏng 5 người cùng tranh 3 vé cuối'
+                'Chạy 10 luồng đồng thời tranh 3 vé cuối'
               )}
             </button>
 
@@ -434,7 +447,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2">
-                    <p className="text-xs text-emerald-700 font-semibold">Thành công</p>
+                    <p className="text-xs text-emerald-700 font-semibold">Đã xác nhận</p>
                     <p className="text-lg font-extrabold text-emerald-800">
                       {raceResult.confirmedCount} đơn
                     </p>
@@ -446,7 +459,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
                     </p>
                   </div>
                   <div className="bg-white border border-slate-200 rounded-xl p-2">
-                    <p className="text-xs text-slate-500 font-semibold">Số vé còn lại</p>
+                    <p className="text-xs text-slate-500 font-semibold">Tồn vé sau test</p>
                     <p className="text-lg font-extrabold text-slate-900">
                       {raceResult.remainingAfter} vé
                     </p>
@@ -455,23 +468,28 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
 
                 {raceResult.pendingCount > 0 && (
                   <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 font-medium">
-                    Hiện có {raceResult.pendingCount} đơn đang nằm chờ trong hàng đợi (dịch vụ xử lý đặt vé đang tạm dừng).
+                    Hiện có {raceResult.pendingCount} đơn đang chờ trong hàng đợi RabbitMQ.
                   </p>
                 )}
 
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
                   {raceResult.items.map((item) => (
                     <div
                       key={item.bookingId}
-                      className="flex items-center justify-between text-xs bg-white px-3 py-2 rounded-xl border border-slate-100"
+                      className="flex items-center justify-between gap-2 text-xs bg-white px-3 py-2 rounded-xl border border-slate-100"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <span className="font-bold text-slate-800">
                           {getUserVietnameseName(item.userId)}
                         </span>
-                        <span className="text-slate-400 ml-1.5 font-mono">
-                          #{formatShortCode(item.bookingId)}
+                        <span className="text-slate-500 ml-1.5 font-mono">
+                          {getUnifiedOrderCode(item)}
                         </span>
+                        {item.failureReason && (
+                          <p className="text-[11px] text-rose-600 truncate">
+                            {item.failureReason}
+                          </p>
+                        )}
                       </div>
                       <StatusBadge status={item.status} size="sm" />
                     </div>
@@ -489,10 +507,10 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              2. Chống tạo đơn trùng khi bấm đúp hoặc gửi lại
+              2. Chống tạo đơn trùng (Idempotency-Key)
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Gửi liên tiếp 2 yêu cầu đặt vé giống hệt nhau sử dụng chung một mã định danh giao dịch để chứng minh máy chủ chỉ tạo duy nhất 1 đơn vé.
+              Gửi liên tiếp 2 yêu cầu đặt vé giống hệt nhau dùng chung một khóa chống trùng để chứng minh máy chủ chỉ tạo duy nhất 1 đơn vé.
             </p>
           </div>
 
@@ -506,7 +524,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               {runningScenario === 'duplicate' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang gửi 2 yêu cầu cùng mã giao dịch...
+                  Đang gửi 2 yêu cầu trùng khóa…
                 </>
               ) : (
                 'Kiểm tra chống đặt trùng đơn'
@@ -519,31 +537,19 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
                     {dupResult.isSameSingleOrder
-                      ? 'Thành công: Cả 2 lần gửi đều trả về cùng duy nhất 1 mã đơn vé!'
-                      : 'Cảnh báo: Phát hiện mã đơn khác nhau'}
+                      ? 'Thành công: Cả 2 lần gửi trả về cùng duy nhất 1 mã đơn!'
+                      : 'Cảnh báo: Mã đơn khác nhau'}
                   </span>
                 </div>
                 <div className="bg-white rounded-xl p-3 border border-emerald-100 space-y-1 text-xs text-slate-700">
                   <p>
-                    Mã định danh giao dịch:{' '}
-                    <span className="font-mono font-semibold text-slate-900">
-                      {dupResult.transactionKey}
-                    </span>
+                    Lần 1: <strong className="font-mono">{dupResult.firstOrderCode}</strong>
                   </p>
                   <p>
-                    Kết quả lần gửi 1:{' '}
-                    <span className="font-mono font-bold text-emerald-700">
-                      #{formatShortCode(dupResult.firstBookingId)}
-                    </span>
-                  </p>
-                  <p>
-                    Kết quả lần gửi 2:{' '}
-                    <span className="font-mono font-bold text-emerald-700">
-                      #{formatShortCode(dupResult.secondBookingId)}
-                    </span>{' '}
+                    Lần 2: <strong className="font-mono">{dupResult.secondOrderCode}</strong>{' '}
                     {dupResult.secondMarkedReplay && (
                       <span className="text-emerald-700 font-semibold">
-                        (Đã nhận diện yêu cầu trùng, không tạo đơn mới)
+                        (Phát hiện gửi lặp — không tạo đơn mới)
                       </span>
                     )}
                   </p>
@@ -560,10 +566,10 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               <CreditCard className="w-5 h-5" />
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              3. Từ chối vượt hạn mức từ dịch vụ thanh toán nội bộ
+              3. Kiểm tra giới hạn thanh toán nội bộ (gRPC)
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Gửi yêu cầu đặt 99 vé trong một giao dịch để kích hoạt quy tắc kiểm soát hạn mức từ dịch vụ thanh toán nội bộ và đối chiếu thông báo từ chối.
+              Gửi yêu cầu đặt 99 vé để kích hoạt từ chối `InvalidArgument` từ dịch vụ `Payment.Grpc` và hiển thị rõ lý do tiếng Việt.
             </p>
           </div>
 
@@ -577,10 +583,10 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               {runningScenario === 'payment' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang kiểm tra hạn mức thanh toán 99 vé...
+                  Đang kiểm tra hạn mức 99 vé…
                 </>
               ) : (
-                'Kiểm tra giới hạn thanh toán nội bộ'
+                'Kiểm tra giới hạn thanh toán 99 vé'
               )}
             </button>
 
@@ -588,15 +594,14 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-4 space-y-2.5">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <span className="text-xs font-mono font-bold text-slate-700">
-                    Mã đơn #{formatShortCode(paymentResult.booking.bookingId)} (99 vé)
+                    Mã đơn {getUnifiedOrderCode(paymentResult.booking)} (99 vé)
                   </span>
                   <StatusBadge status={paymentResult.booking.status} size="sm" />
                 </div>
                 <div className="bg-white rounded-xl p-3 border border-rose-100 text-xs sm:text-sm">
-                  <span className="font-semibold text-rose-900">Phản hồi từ dịch vụ thanh toán: </span>
+                  <span className="font-semibold text-rose-900">Lý do từ chối: </span>
                   <span className="font-bold text-rose-700">
-                    {paymentResult.booking.failureReason ||
-                      'Đơn đang chờ dịch vụ xử lý xác thực thanh toán...'}
+                    {paymentResult.booking.failureReason}
                   </span>
                 </div>
               </div>
@@ -611,10 +616,10 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               <AlertTriangle className="w-5 h-5" />
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              4. Cô lập dữ liệu hỏng sang hàng đợi dự phòng
+              4. Đẩy gói tin hỏng sang hàng đợi DLQ
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Đẩy một gói dữ liệu sai định dạng vào hàng đợi đặt vé để chứng minh dịch vụ xử lý không bị treo lặp vô hạn mà chuyển thẳng sang hàng đợi dự phòng.
+              Đẩy thông điệp sai định dạng JSON vào `q.booking.jobs` để chứng minh Worker chuyển thẳng sang `q.booking.dlq`, không lặp vô hạn.
             </p>
           </div>
 
@@ -628,56 +633,43 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               {runningScenario === 'poison' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang gửi gói dữ liệu lỗi để kiểm thử...
+                  Đang gửi gói tin lỗi…
                 </>
               ) : (
-                'Gửi yêu cầu lỗi sang hàng đợi dự phòng'
+                'Gửi yêu cầu lỗi sang hàng đợi dự phòng (DLQ)'
               )}
             </button>
 
             {poisonResult && (
-              <div className="rounded-2xl bg-amber-50/80 border border-amber-200 p-4 space-y-2.5 text-xs sm:text-sm">
+              <div className="rounded-2xl bg-amber-50/80 border border-amber-200 p-4 space-y-2 text-xs sm:text-sm">
                 <p className="font-bold text-amber-950">{poisonResult.message}</p>
-                <p className="text-xs text-amber-900">
-                  Mã truy vết:{' '}
-                  <span className="font-mono font-bold">{poisonResult.correlationId}</span>
+                <p className="text-xs text-amber-900 font-mono">
+                  Correlation ID: {poisonResult.correlationId}
                 </p>
-                <div className="bg-white rounded-xl p-3 border border-amber-200 text-xs text-slate-700 space-y-1.5">
-                  <p className="font-semibold text-slate-900">
-                    Hướng dẫn kiểm tra trên trình quản trị hàng đợi:
-                  </p>
-                  <p>
-                    Mở trang quản trị hàng đợi và kiểm tra mục hàng đợi lỗi{' '}
-                    <span className="font-mono font-bold text-rose-700">
-                      {poisonResult.deadLetterQueue}
-                    </span>{' '}
-                    để thấy thông điệp lỗi đã được cách ly an toàn.
-                  </p>
-                  <a
-                    href="http://localhost:15672"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-bold pt-1"
-                  >
-                    Mở trang quản trị hàng đợi (http://localhost:15672)
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                <a
+                  href="http://localhost:15672"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-bold text-xs pt-1"
+                >
+                  Mở RabbitMQ Management (http://localhost:15672 — kiểm tra {poisonResult.deadLetterQueue})
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
               </div>
             )}
           </div>
         </div>
       </section>
 
-      {/* Khu vực 3: Nhật ký sự kiện tự động */}
+      {/* Khu vực 3: Nhật ký kiểm toán kèm Correlation ID */}
       <section className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-xl font-extrabold text-slate-900">
-              Nhật ký sự kiện tự động
+              Nhật ký sự kiện miền (Audit.Worker)
             </h2>
             <p className="text-sm text-slate-500 mt-0.5">
-              Các bản ghi được dịch vụ ghi nhật ký độc lập thu thập theo thời gian thực khi mỗi đơn đặt vé hoàn tất xử lý.
+              Dữ liệu do subscriber độc lập `Audit.Worker` ghi nhận kèm Correlation ID để đối chiếu log đa tiến trình.
             </p>
           </div>
 
@@ -687,94 +679,81 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
             disabled={isLoadingAudit}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold self-start sm:self-auto"
           >
-            <RefreshCw className={`w-4 h-4 ${isLoadingAudit ? 'animate-spin text-emerald-600' : ''}`} />
+            <RefreshCw
+              className={`w-4 h-4 ${isLoadingAudit ? 'animate-spin text-emerald-600' : ''}`}
+            />
             Làm mới nhật ký
           </button>
         </div>
 
         {auditLogs.length === 0 ? (
           <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-10 text-center text-sm text-slate-500">
-            Chưa có bản ghi nhật ký sự kiện nào. Hãy đặt thử một vé hoặc bấm chạy một kịch bản mô phỏng ở trên!
+            Chưa có bản ghi nhật ký nào.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase tracking-wider">
-                  <th className="py-3 pr-4">Thời gian ghi nhận</th>
-                  <th className="py-3 px-4">Kết quả sự kiện</th>
+                  <th className="py-3 pr-4">Thời gian (VN)</th>
+                  <th className="py-3 px-4">Trạng thái</th>
                   <th className="py-3 px-4">Thông tin đơn vé</th>
                   <th className="py-3 px-4">Mã đơn</th>
-                  <th className="py-3 pl-4 text-right">Mã truy vết</th>
+                  <th className="py-3 pl-4 text-right">Correlation ID</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {auditLogs.map((log) => {
-                  const isConfirmed = log.status === 'Confirmed';
-                  return (
-                    <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3.5 pr-4 whitespace-nowrap text-xs text-slate-600 font-medium">
-                        {formatFullTimestamp(log.loggedAt)}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        {isConfirmed ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            Xác nhận vé thành công
-                          </span>
-                        ) : (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                              <XCircle className="w-3.5 h-3.5 text-rose-600" />
-                              Từ chối đặt vé
-                            </span>
-                            {log.failureReason && (
-                              <p className="text-xs text-rose-600 font-medium max-w-xs whitespace-normal">
-                                {log.failureReason}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="font-bold text-slate-900 line-clamp-1">{log.eventTitle}</p>
-                        <p className="text-xs text-slate-500">
-                          {getUserVietnameseName(log.userId)} · {log.quantity} vé ·{' '}
-                          <span className="font-semibold text-slate-700">
-                            {formatCurrencyVnd(log.totalAmountVnd)}
-                          </span>
+                {auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3.5 pr-4 whitespace-nowrap text-xs text-slate-600 font-medium">
+                      {formatFullTimestamp(log.loggedAt)}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <StatusBadge status={log.status} size="sm" />
+                      {log.failureReason && (
+                        <p className="text-xs text-rose-600 font-medium max-w-xs whitespace-normal mt-1">
+                          {log.failureReason}
                         </p>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap font-mono text-xs font-bold text-slate-700">
-                        #{formatShortCode(log.bookingId)}
-                      </td>
-                      <td className="py-3.5 pl-4 whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <span className="font-mono text-xs text-slate-500">
-                            {log.correlationId}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyTrace(log.id, log.correlationId)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-semibold transition-colors"
-                          >
-                            {copiedTrace === log.id ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                Đã chép
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                Sao chép
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <p className="font-bold text-slate-900 line-clamp-1">{log.eventTitle}</p>
+                      <p className="text-xs text-slate-500">
+                        {getUserVietnameseName(log.userId)} · {log.quantity} vé ·{' '}
+                        <span className="font-semibold text-slate-700">
+                          {formatCurrencyVnd(log.totalAmountVnd)}
+                        </span>
+                      </p>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-xs font-bold text-slate-700">
+                      {getUnifiedOrderCode({ bookingId: log.bookingId })}
+                    </td>
+                    <td className="py-3.5 pl-4 whitespace-nowrap text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <span className="font-mono text-xs text-slate-500">
+                          {log.correlationId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyTrace(log.id, log.correlationId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-semibold"
+                        >
+                          {copiedTrace === log.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Đã chép
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Chép
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
