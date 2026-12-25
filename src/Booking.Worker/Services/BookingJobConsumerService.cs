@@ -399,6 +399,7 @@ public sealed class BookingJobConsumerService(
         return new BookingOutcomePayload
         {
             BookingId = booking.Id,
+            TicketCode = booking.TicketCode,
             EventId = updatedEvent.Id,
             EventTitle = updatedEvent.Title,
             UserId = booking.UserId,

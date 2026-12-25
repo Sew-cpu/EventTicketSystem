@@ -2,6 +2,7 @@ import {
   AuditLogItem,
   AuthSession,
   BookingDetail,
+  BookingLookupResponse,
   CreateBookingAcceptedResponse,
   CreateBookingPayload,
   EventFilterState,
@@ -191,6 +192,24 @@ export async function fetchBookingById(bookingIdOrCode: string): Promise<Booking
   return res.json();
 }
 
+export async function lookupBookingSecure(
+  orderCode: string,
+  contact: string
+): Promise<BookingLookupResponse> {
+  const res = await fetch(`${API_BASE}/bookings/lookup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      orderCode: orderCode.trim(),
+      contact: contact.trim(),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res));
+  }
+  return res.json();
+}
+
 export async function fetchUserBookings(
   userId: string,
   skipAuthHeader = false
@@ -204,10 +223,21 @@ export async function fetchUserBookings(
   return res.json();
 }
 
-export async function cancelUserBooking(bookingId: string): Promise<BookingDetail> {
+export async function cancelUserBooking(
+  bookingId: string,
+  options?: { lookupToken?: string; sessionUserId?: string }
+): Promise<BookingDetail> {
+  const extra: Record<string, string> = {};
+  if (options?.lookupToken) {
+    extra['X-Lookup-Token'] = options.lookupToken;
+  }
+  if (options?.sessionUserId) {
+    extra['X-Session-User-Id'] = options.sessionUserId;
+  }
+
   const res = await fetch(`${API_BASE}/bookings/${bookingId}/cancel`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: getAuthHeaders(extra),
   });
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res));
@@ -247,9 +277,29 @@ export async function loginAccount(payload: {
   return res.json();
 }
 
+export async function requestPasswordResetOtp(
+  payload: { email: string; phone: string },
+  demoMode = false
+): Promise<{ message: string; expiresInSeconds: number; demoOtp?: string | null }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (demoMode) {
+    headers['X-Demo-Mode'] = '1';
+  }
+  const res = await fetch(`${API_BASE}/auth/forgot-password/request-otp`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res));
+  }
+  return res.json();
+}
+
 export async function resetAccountPassword(payload: {
   email: string;
   phone: string;
+  otpCode: string;
   newPassword: string;
 }): Promise<{ message: string }> {
   const res = await fetch(`${API_BASE}/auth/reset-password`, {

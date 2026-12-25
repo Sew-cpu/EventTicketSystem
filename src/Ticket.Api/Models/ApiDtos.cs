@@ -1,8 +1,14 @@
 using System.Text.RegularExpressions;
 using BuildingBlocks.Contracts;
+using BuildingBlocks.Observability;
 using BuildingBlocks.Persistence;
 
 namespace Ticket.Api.Models;
+
+public static class BookingFeePolicy
+{
+    public const decimal OrderServiceFeeVnd = 15_000m;
+}
 
 public sealed record EventDto
 {
@@ -68,8 +74,15 @@ public static partial class InputValidators
     [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.CultureInvariant)]
     public static partial Regex EmailRegex();
 
-    [GeneratedRegex(@"^0\d{9}$", RegexOptions.CultureInvariant)]
-    public static partial Regex VietnamPhoneRegex();
+    public static bool IsStrongPassword(string? password)
+    {
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 8)
+            return false;
+
+        var hasLetter = password.Any(char.IsLetter);
+        var hasDigit = password.Any(char.IsDigit);
+        return hasLetter && hasDigit;
+    }
 }
 
 public sealed record CreateBookingRequest
@@ -87,47 +100,32 @@ public sealed record CreateBookingRequest
         var errors = new Dictionary<string, string[]>();
 
         if (EventId == Guid.Empty)
-        {
             errors["eventId"] = ["Mã sự kiện không hợp lệ."];
-        }
 
         if (string.IsNullOrWhiteSpace(UserId))
-        {
             errors["userId"] = ["Thông tin tài khoản đặt vé không được để trống."];
-        }
         else if (UserId.Trim().Length > 100)
-        {
             errors["userId"] = ["Mã người dùng không được vượt quá 100 ký tự."];
-        }
 
         if (Quantity <= 0)
-        {
             errors["quantity"] = ["Số lượng vé đặt phải lớn hơn 0."];
-        }
         else if (Quantity > 500)
-        {
             errors["quantity"] = ["Số lượng vé trong một yêu cầu không được vượt quá 500."];
-        }
 
-        if (CustomerEmail is not null && !string.IsNullOrWhiteSpace(CustomerEmail) &&
+        if (!string.IsNullOrWhiteSpace(CustomerEmail) &&
             !InputValidators.EmailRegex().IsMatch(CustomerEmail.Trim()))
         {
             errors["customerEmail"] = ["Địa chỉ email không đúng định dạng."];
         }
 
-        if (CustomerPhone is not null && !string.IsNullOrWhiteSpace(CustomerPhone) &&
-            !InputValidators.VietnamPhoneRegex().IsMatch(CustomerPhone.Trim()))
+        if (!string.IsNullOrWhiteSpace(CustomerPhone) &&
+            !VietnameseTextNormalizer.TryNormalizeVietnamPhone(CustomerPhone, out _))
         {
-            errors["customerPhone"] = ["Số điện thoại phải gồm đúng 10 chữ số và bắt đầu bằng số 0."];
+            errors["customerPhone"] = ["Số điện thoại phải gồm đúng 10 chữ số bắt đầu bằng số 0 (hỗ trợ định dạng +84 hoặc 09xx xxx xxx)."];
         }
 
         return errors;
     }
-}
-
-public static class BookingFeePolicy
-{
-    public const decimal OrderServiceFeeVnd = 15_000m;
 }
 
 public sealed record CreateBookingAcceptedDto
@@ -174,15 +172,30 @@ public sealed record BookingDetailDto
     public string? CustomerPhone { get; init; }
     public string? PaymentMethod { get; init; }
     public required bool CanCancel { get; init; }
+    public string? CancelDisabledReason { get; init; }
     public required string CorrelationId { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
 
     public static BookingDetailDto FromEntity(BookingEntity entity)
     {
+        var now = DateTimeOffset.UtcNow;
         var evDate = entity.Event?.EventDate ?? entity.CreatedAt;
         var canCancel = (entity.Status == BookingStatuses.Pending || entity.Status == BookingStatuses.Confirmed)
-                        && evDate > DateTimeOffset.UtcNow.AddHours(24);
+                        && evDate > now.AddHours(24);
+
+        string? cancelReason = null;
+        if (!canCancel)
+        {
+            if (entity.Status == BookingStatuses.Cancelled)
+                cancelReason = "Đơn này đã được hủy trước đó.";
+            else if (entity.Status == BookingStatuses.Rejected)
+                cancelReason = "Đơn bị từ chối nên không áp dụng thao tác hủy.";
+            else if (evDate <= now)
+                cancelReason = "Sự kiện đã diễn ra nên đơn này không thể hủy trực tuyến.";
+            else
+                cancelReason = "Đơn này không hủy trực tuyến được vì sự kiện diễn ra trong vòng 24 giờ tới. Liên hệ hỗ trợ 1900 6868 nếu cần thay đổi.";
+        }
 
         var fallbackCode = $"VV-{entity.Id.ToString("N")[..8].ToUpperInvariant()}";
 
@@ -214,11 +227,24 @@ public sealed record BookingDetailDto
             CustomerPhone = entity.CustomerPhone,
             PaymentMethod = entity.PaymentMethod,
             CanCancel = canCancel,
+            CancelDisabledReason = cancelReason,
             CorrelationId = entity.CorrelationId,
             CreatedAt = entity.CreatedAt,
             UpdatedAt = entity.UpdatedAt
         };
     }
+}
+
+public sealed record BookingLookupRequest
+{
+    public string OrderCode { get; init; } = string.Empty;
+    public string Contact { get; init; } = string.Empty;
+}
+
+public sealed record BookingLookupResponseDto
+{
+    public required BookingDetailDto Booking { get; init; }
+    public required string LookupToken { get; init; }
 }
 
 public sealed record UserProfileDto
@@ -261,11 +287,11 @@ public sealed record RegisterUserRequest
         if (string.IsNullOrWhiteSpace(Email) || !InputValidators.EmailRegex().IsMatch(Email.Trim()))
             errors["email"] = ["Vui lòng nhập địa chỉ email hợp lệ."];
 
-        if (string.IsNullOrWhiteSpace(Phone) || !InputValidators.VietnamPhoneRegex().IsMatch(Phone.Trim()))
-            errors["phone"] = ["Số điện thoại phải gồm đúng 10 chữ số và bắt đầu bằng số 0."];
+        if (string.IsNullOrWhiteSpace(Phone) || !VietnameseTextNormalizer.TryNormalizeVietnamPhone(Phone, out _))
+            errors["phone"] = ["Số điện thoại phải gồm đúng 10 chữ số bắt đầu bằng số 0 (hỗ trợ định dạng +84 hoặc 09xx xxx xxx)."];
 
-        if (string.IsNullOrWhiteSpace(Password) || Password.Length < 6)
-            errors["password"] = ["Mật khẩu phải có ít nhất 6 ký tự."];
+        if (!InputValidators.IsStrongPassword(Password))
+            errors["password"] = ["Mật khẩu phải có tối thiểu 8 ký tự, bao gồm cả chữ cái và chữ số."];
 
         return errors;
     }
@@ -277,10 +303,29 @@ public sealed record LoginUserRequest
     public string Password { get; init; } = string.Empty;
 }
 
+public sealed record RequestPasswordOtpRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Phone { get; init; } = string.Empty;
+
+    public Dictionary<string, string[]> Validate()
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrWhiteSpace(Email) || !InputValidators.EmailRegex().IsMatch(Email.Trim()))
+            errors["email"] = ["Vui lòng nhập địa chỉ email hợp lệ."];
+
+        if (string.IsNullOrWhiteSpace(Phone) || !VietnameseTextNormalizer.TryNormalizeVietnamPhone(Phone, out _))
+            errors["phone"] = ["Số điện thoại phải gồm đúng 10 chữ số bắt đầu bằng số 0 (hỗ trợ định dạng +84 hoặc 09xx xxx xxx)."];
+
+        return errors;
+    }
+}
+
 public sealed record ResetPasswordRequest
 {
     public string Email { get; init; } = string.Empty;
     public string Phone { get; init; } = string.Empty;
+    public string OtpCode { get; init; } = string.Empty;
     public string NewPassword { get; init; } = string.Empty;
 
     public Dictionary<string, string[]> Validate()
@@ -289,11 +334,14 @@ public sealed record ResetPasswordRequest
         if (string.IsNullOrWhiteSpace(Email) || !InputValidators.EmailRegex().IsMatch(Email.Trim()))
             errors["email"] = ["Vui lòng nhập địa chỉ email đã đăng ký."];
 
-        if (string.IsNullOrWhiteSpace(Phone) || !InputValidators.VietnamPhoneRegex().IsMatch(Phone.Trim()))
-            errors["phone"] = ["Số điện thoại xác nhận phải gồm 10 chữ số bắt đầu bằng số 0."];
+        if (string.IsNullOrWhiteSpace(Phone) || !VietnameseTextNormalizer.TryNormalizeVietnamPhone(Phone, out _))
+            errors["phone"] = ["Số điện thoại xác nhận không hợp lệ."];
 
-        if (string.IsNullOrWhiteSpace(NewPassword) || NewPassword.Length < 6)
-            errors["newPassword"] = ["Mật khẩu mới phải có ít nhất 6 ký tự."];
+        if (string.IsNullOrWhiteSpace(OtpCode) || OtpCode.Trim().Length != 6 || !OtpCode.Trim().All(char.IsDigit))
+            errors["otpCode"] = ["Vui lòng nhập đúng mã xác thực OTP gồm 6 chữ số."];
+
+        if (!InputValidators.IsStrongPassword(NewPassword))
+            errors["newPassword"] = ["Mật khẩu mới phải có tối thiểu 8 ký tự, bao gồm cả chữ cái và chữ số."];
 
         return errors;
     }
@@ -305,6 +353,7 @@ public sealed record AuditLogDto
     public required Guid MessageEventId { get; init; }
     public required string EventType { get; init; }
     public required Guid BookingId { get; init; }
+    public required string TicketCode { get; init; }
     public required Guid EventId { get; init; }
     public required string EventTitle { get; init; }
     public required string UserId { get; init; }
@@ -322,6 +371,9 @@ public sealed record AuditLogDto
         MessageEventId = entity.MessageEventId,
         EventType = entity.EventType,
         BookingId = entity.BookingId,
+        TicketCode = string.IsNullOrWhiteSpace(entity.TicketCode)
+            ? $"VV-{entity.OccurredAt:yyMM}-{entity.BookingId.ToString("N")[..6].ToUpperInvariant()}"
+            : entity.TicketCode!,
         EventId = entity.EventId,
         EventTitle = entity.EventTitle,
         UserId = entity.UserId,

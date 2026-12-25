@@ -28,6 +28,7 @@ import {
   getUnifiedOrderCode,
   isValidEmail,
   isValidVietnamPhone,
+  normalizeVietnamPhone,
 } from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
 import { TicketQrBlock } from './TicketQrBlock';
@@ -52,6 +53,7 @@ interface CheckoutPanelProps {
   onConfirmCheckout: (form: CheckoutFormSubmission) => void;
   onOpenPolicy: (doc: PolicyDocType) => void;
   onGoToMyTickets: () => void;
+  onNotify?: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 const PAYMENT_METHODS: {
@@ -93,6 +95,7 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
   onConfirmCheckout,
   onOpenPolicy,
   onGoToMyTickets,
+  onNotify,
 }) => {
   const [customerName, setCustomerName] = useState(
     isRealAuthenticated ? defaultUser.fullName : ''
@@ -140,7 +143,7 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
   const phoneError = !customerPhone.trim()
     ? 'Vui lòng nhập số điện thoại liên hệ.'
     : !isValidVietnamPhone(customerPhone)
-    ? 'Số điện thoại Việt Nam phải gồm đúng 10 chữ số và bắt đầu bằng số 0.'
+    ? 'Số điện thoại phải gồm đúng 10 chữ số bắt đầu bằng số 0 (hỗ trợ +84 901 234 499 hoặc 0901 234 499).'
     : undefined;
 
   const isBuyerInfoValid = !nameError && !emailError && !phoneError;
@@ -218,13 +221,20 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
                 </span>
               </div>
 
-              {(activeBooking.customerEmail || activeBooking.customerPhone) && (
+              {activeBooking.customerEmail && (
                 <div className="p-3.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
-                  <span className="text-slate-600 font-medium shrink-0">Liên hệ nhận vé</span>
-                  <span className="font-semibold text-slate-800 sm:text-right break-all sm:break-words">
-                    {[activeBooking.customerEmail, activeBooking.customerPhone]
-                      .filter(Boolean)
-                      .join(' · ')}
+                  <span className="text-slate-600 font-medium shrink-0">Email nhận vé</span>
+                  <span className="font-semibold text-slate-800 sm:text-right break-words">
+                    {activeBooking.customerEmail}
+                  </span>
+                </div>
+              )}
+
+              {activeBooking.customerPhone && (
+                <div className="p-3.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                  <span className="text-slate-600 font-medium shrink-0">Số điện thoại</span>
+                  <span className="font-semibold text-slate-800 sm:text-right font-mono">
+                    {activeBooking.customerPhone}
                   </span>
                 </div>
               )}
@@ -278,7 +288,12 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
 
             {/* Khu vực Mã QR riêng rộng rãi bên dưới để không chèn ép cột chữ */}
             <div className="bg-white rounded-2xl border border-emerald-100 p-4">
-              <TicketQrBlock booking={activeBooking} holderName={holderDisplay} compact />
+              <TicketQrBlock
+                booking={activeBooking}
+                holderName={holderDisplay}
+                compact
+                onNotify={onNotify}
+              />
             </div>
           </div>
         )}
@@ -323,10 +338,12 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
     setTouched({ name: true, email: true, phone: true });
     if (!canSubmit) return;
 
+    const normalizedPhone = normalizeVietnamPhone(customerPhone);
+    setCustomerPhone(normalizedPhone);
     onConfirmCheckout({
       customerName: customerName.trim(),
       customerEmail: customerEmail.trim(),
-      customerPhone: customerPhone.trim(),
+      customerPhone: normalizedPhone,
       paymentMethod,
     });
   };
@@ -462,17 +479,15 @@ export const CheckoutPanel: React.FC<CheckoutPanelProps> = ({
               htmlFor="checkout-phone"
               className="block text-xs font-bold text-slate-700 mb-1"
             >
-              Số điện thoại (10 số) <span className="text-rose-600">*</span>
+              Số điện thoại <span className="text-rose-600">*</span>
             </label>
             <input
               id="checkout-phone"
               type="tel"
-              inputMode="numeric"
-              maxLength={10}
               value={customerPhone}
               onBlur={() => setTouched((prev) => ({ ...prev, phone: true }))}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder="0912345678"
+              placeholder="0901 234 499 hoặc +84 901 234 499"
               className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 ${
                 touched.phone && phoneError
                   ? 'border-rose-400 focus:ring-rose-500/30 bg-rose-50/30'

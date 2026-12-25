@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useRef } from 'react';
 import { X, FileText, RotateCcw, HelpCircle, BookOpen } from 'lucide-react';
 import { PolicyDocType } from '../types';
+import { useAccessibleModal } from '../hooks/useAccessibleModal';
 
 interface PolicyModalProps {
   docType: PolicyDocType | null;
@@ -8,14 +9,15 @@ interface PolicyModalProps {
 }
 
 export const PolicyModal: React.FC<PolicyModalProps> = ({ docType, onClose }) => {
-  useEffect(() => {
-    if (!docType) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [docType, onClose]);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const understandBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useAccessibleModal({
+    isOpen: Boolean(docType),
+    onClose,
+    containerRef: modalRef,
+    initialFocusRef: understandBtnRef,
+  });
 
   if (!docType) return null;
 
@@ -105,6 +107,8 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({ docType, onClose }) =>
       aria-labelledby="policy-modal-title"
     >
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[88vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
@@ -136,6 +140,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({ docType, onClose }) =>
 
         <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50 flex justify-end">
           <button
+            ref={understandBtnRef}
             type="button"
             onClick={onClose}
             className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"

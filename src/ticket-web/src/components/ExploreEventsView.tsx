@@ -319,6 +319,15 @@ export const ExploreEventsView: React.FC<ExploreEventsViewProps> = ({
         )}
       </section>
 
+      {/* NICE-TO-HAVE 4: Hiển thị số lượng kết quả lọc nhất quán ở mọi trạng thái */}
+      {!isLoading && !loadError && (
+        <div className="flex items-center justify-between px-1">
+          <p className="text-sm font-bold text-slate-700">
+            Tìm thấy <span className="text-emerald-700">{events.length}</span> sự kiện
+          </p>
+        </div>
+      )}
+
       {/* Trạng thái lỗi API có nút Thử lại (P2-4) */}
       {loadError ? (
         <div className="bg-white rounded-3xl border border-rose-200 p-10 text-center space-y-3 shadow-sm">

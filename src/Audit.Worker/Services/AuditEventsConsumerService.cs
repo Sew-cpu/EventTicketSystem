@@ -140,6 +140,7 @@ public sealed class AuditEventsConsumerService(
                         MessageEventId = envelope.EventId,
                         EventType = envelope.EventType,
                         BookingId = p.BookingId,
+                        TicketCode = p.TicketCode,
                         EventId = p.EventId,
                         EventTitle = p.EventTitle,
                         UserId = p.UserId,

@@ -121,9 +121,15 @@ export interface BookingDetail {
   customerPhone?: string | null;
   paymentMethod?: string | null;
   canCancel: boolean;
+  cancelDisabledReason?: string | null;
   correlationId: string;
   createdAt: string;
   updatedAt?: string | null;
+}
+
+export interface BookingLookupResponse {
+  booking: BookingDetail;
+  lookupToken: string;
 }
 
 export interface AuditLogItem {
@@ -131,6 +137,7 @@ export interface AuditLogItem {
   messageEventId: string;
   eventType: string;
   bookingId: string;
+  ticketCode: string;
   eventId: string;
   eventTitle: string;
   userId: string;

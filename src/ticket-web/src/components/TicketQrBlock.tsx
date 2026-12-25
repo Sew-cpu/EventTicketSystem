@@ -14,12 +14,14 @@ interface TicketQrBlockProps {
   booking: BookingDetail;
   holderName: string;
   compact?: boolean;
+  onNotify?: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 export const TicketQrBlock: React.FC<TicketQrBlockProps> = ({
   booking,
   holderName,
   compact = false,
+  onNotify,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloading, setDownloading] = useState(false);
@@ -62,9 +64,23 @@ export const TicketQrBlock: React.FC<TicketQrBlockProps> = ({
     setDownloading(true);
     try {
       await downloadTicketAsPng(booking, qrDataUrl, holderName);
+      onNotify?.(
+        'success',
+        'Đã tải vé điện tử',
+        `Tệp ảnh vé VeViet-${orderCode}.png đã được tải xuống thiết bị của bạn.`
+      );
     } finally {
       setDownloading(false);
     }
+  };
+
+  const handleDownloadIcs = () => {
+    downloadIcsCalendar(booking);
+    onNotify?.(
+      'success',
+      'Đã tải tệp lịch sự kiện',
+      `Tệp lịch Lich-Su-Kien-${orderCode}.ics đã sẵn sàng thêm vào lịch của bạn.`
+    );
   };
 
   return (
@@ -111,7 +127,7 @@ export const TicketQrBlock: React.FC<TicketQrBlockProps> = ({
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            onClick={() => downloadIcsCalendar(booking)}
+            onClick={handleDownloadIcs}
             className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
           >
             <CalendarPlus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />

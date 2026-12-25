@@ -32,6 +32,7 @@ public sealed record DomainEventEnvelope<TPayload>
 public sealed record BookingOutcomePayload
 {
     public required Guid BookingId { get; init; }
+    public string? TicketCode { get; init; }
     public required Guid EventId { get; init; }
     public required string EventTitle { get; init; }
     public required string UserId { get; init; }

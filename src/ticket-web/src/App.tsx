@@ -106,6 +106,7 @@ export const App: React.FC = () => {
     VIETNAMESE_DEMO_ACCOUNTS[0]
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [logoutNonce, setLogoutNonce] = useState(0);
 
   const effectiveUser: UserAccount = useMemo(() => {
     if (authSession) {
@@ -698,6 +699,7 @@ export const App: React.FC = () => {
     const prevId = effectiveUser.id;
     saveAuthSession(null);
     setAuthSession(null);
+    setLogoutNonce((n) => n + 1);
     const fallbackId = demoMode ? currentDemoUser.id : guestAccount.id;
     await syncSignalRUserGroup(prevId, fallbackId);
     pushToast('info', 'Đã đăng xuất', 'Hẹn gặp lại bạn trên VéViệt.');
@@ -786,9 +788,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCancelBooking = async (bookingId: string) => {
+  const handleCancelBooking = async (
+    bookingId: string,
+    options?: { lookupToken?: string }
+  ) => {
     try {
-      const updated = await cancelUserBooking(bookingId);
+      const updated = await cancelUserBooking(bookingId, {
+        lookupToken: options?.lookupToken,
+        sessionUserId: effectiveUser.id,
+      });
       const orderCode = getUnifiedOrderCode(updated);
       setUserBookings((prev) =>
         prev.map((b) => (b.bookingId === updated.bookingId ? updated : b))
@@ -930,6 +938,7 @@ export const App: React.FC = () => {
             }
             onOpenPolicy={(doc) => setPolicyDoc(doc)}
             onGoToMyTickets={() => navigateToTab('my-tickets')}
+            onNotify={pushToast}
           />
         )}
 
@@ -944,6 +953,7 @@ export const App: React.FC = () => {
             onCancelBooking={handleCancelBooking}
             onExploreEvents={() => navigateToTab('explore')}
             onOpenEventDetail={navigateToEventDetail}
+            onNotify={pushToast}
           />
         )}
 
@@ -955,6 +965,7 @@ export const App: React.FC = () => {
             isLoadingAudit={isLoadingAudit}
             onRefreshAudit={loadAuditLogs}
             onRefreshAllData={refreshAllAuthoritativeData}
+            onNotify={pushToast}
           />
         )}
       </main>
@@ -983,10 +994,13 @@ export const App: React.FC = () => {
           handleCloseQuickModal();
           navigateToTab('my-tickets');
         }}
+        onNotify={pushToast}
       />
 
       <AuthModal
         isOpen={authModalOpen}
+        demoMode={demoMode}
+        logoutNonce={logoutNonce}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
       />

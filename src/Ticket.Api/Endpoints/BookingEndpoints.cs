@@ -1,5 +1,6 @@
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
+using BuildingBlocks.Observability;
 using BuildingBlocks.Persistence;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -34,8 +35,23 @@ public static class BookingEndpoints
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            // Nếu người dùng đã đăng nhập tài khoản thật, gắn chặt booking vào đúng tài khoản đăng nhập
-            var claims = tokenService.ValidateToken(httpContext.Request.Headers.Authorization.FirstOrDefault());
+            var authHeader = httpContext.Request.Headers.Authorization.FirstOrDefault();
+            var claims = tokenService.ValidateToken(authHeader);
+            if (!string.IsNullOrWhiteSpace(authHeader))
+            {
+                var activeUser = claims is not null
+                    ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == claims.UserId, ct)
+                    : null;
+
+                if (claims is null || activeUser is null || activeUser.TokenVersion != claims.TokenVersion)
+                {
+                    return Results.Problem(
+                        title: "Phiên đăng nhập đã hết hạn",
+                        detail: "Phiên đăng nhập không còn hiệu lực. Vui lòng đăng nhập lại.",
+                        statusCode: StatusCodes.Status401Unauthorized);
+                }
+            }
+
             var effectiveUserId = claims is not null ? claims.UserId : request.UserId.Trim();
 
             var correlationId = httpContext.GetCorrelationId();
@@ -55,7 +71,6 @@ public static class BookingEndpoints
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            // 1. Kiểm tra nhanh Idempotency-Key nếu đã tồn tại
             if (idempotencyKey is not null)
             {
                 var existing = await db.Bookings
@@ -71,7 +86,6 @@ public static class BookingEndpoints
                 }
             }
 
-            // 2. Kiểm tra sự kiện tồn tại và chưa qua thời gian diễn ra
             var targetEvent = await db.Events
                 .AsNoTracking()
                 .FirstOrDefaultAsync(e => e.Id == request.EventId, ct);
@@ -92,7 +106,13 @@ public static class BookingEndpoints
                     statusCode: StatusCodes.Status409Conflict);
             }
 
-            // 3. Lưu & Commit đơn Pending vào PostgreSQL trước khi publish để Worker luôn đọc thấy dữ liệu đã commit
+            string? normalizedPhone = null;
+            if (!string.IsNullOrWhiteSpace(request.CustomerPhone) &&
+                VietnameseTextNormalizer.TryNormalizeVietnamPhone(request.CustomerPhone, out var cleanPhone))
+            {
+                normalizedPhone = cleanPhone;
+            }
+
             var bookingId = Guid.NewGuid();
             var ticketCode = $"VV-{DateTimeOffset.UtcNow:yyMM}-{bookingId.ToString("N")[..6].ToUpperInvariant()}";
             var serviceFeeVnd = BookingFeePolicy.OrderServiceFeeVnd;
@@ -110,8 +130,8 @@ public static class BookingEndpoints
                 TotalAmountVnd = totalAmountVnd,
                 Status = BookingStatuses.Pending,
                 CustomerName = string.IsNullOrWhiteSpace(request.CustomerName) ? null : request.CustomerName.Trim(),
-                CustomerEmail = string.IsNullOrWhiteSpace(request.CustomerEmail) ? null : request.CustomerEmail.Trim(),
-                CustomerPhone = string.IsNullOrWhiteSpace(request.CustomerPhone) ? null : request.CustomerPhone.Trim(),
+                CustomerEmail = string.IsNullOrWhiteSpace(request.CustomerEmail) ? null : request.CustomerEmail.Trim().ToLowerInvariant(),
+                CustomerPhone = normalizedPhone,
                 PaymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "Chuyển khoản QR" : request.PaymentMethod.Trim(),
                 IdempotencyKey = idempotencyKey,
                 CorrelationId = correlationId,
@@ -190,12 +210,29 @@ public static class BookingEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-        app.MapGet("/bookings/{idOrCode}", async (string idOrCode, TicketDbContext db, CancellationToken ct) =>
+        // MUST-FIX 2: Tra cứu đơn vé yêu cầu Mã đơn + 1 yếu tố xác thực (Email hoặc SĐT đặt vé)
+        app.MapPost("/bookings/lookup", async (
+            BookingLookupRequest request,
+            TicketDbContext db,
+            AuthTokenService tokenService,
+            CancellationToken ct) =>
         {
-            var trimmed = idOrCode?.Trim() ?? string.Empty;
-            BookingEntity? booking;
+            const string genericNotFoundMsg =
+                "Không tìm thấy đơn đặt vé khớp với mã đơn và email/số điện thoại đã nhập. Vui lòng kiểm tra lại.";
 
-            if (Guid.TryParse(trimmed, out var guidId))
+            var rawCode = request.OrderCode?.Trim() ?? string.Empty;
+            var rawContact = request.Contact?.Trim() ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(rawCode) || string.IsNullOrWhiteSpace(rawContact))
+            {
+                return Results.Problem(
+                    title: "Thiếu thông tin tra cứu",
+                    detail: "Vui lòng nhập đầy đủ mã đơn và email hoặc số điện thoại đã dùng khi đặt vé.",
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            BookingEntity? booking = null;
+            if (Guid.TryParse(rawCode, out var guidId))
             {
                 booking = await db.Bookings
                     .AsNoTracking()
@@ -204,14 +241,7 @@ public static class BookingEndpoints
             }
             else
             {
-                // Hỗ trợ tra cứu trực tiếp bằng mã đơn hiển thị (ví dụ VV-2612-9235CF) hoặc mã vé con (VV-2612-9235CF-01)
-                var normalizedCode = trimmed.ToUpperInvariant();
-                var parts = normalizedCode.Split('-');
-                if (parts.Length == 4 && parts[0] == "VV" && int.TryParse(parts[3], out _))
-                {
-                    normalizedCode = $"{parts[0]}-{parts[1]}-{parts[2]}";
-                }
-
+                var normalizedCode = NormalizeOrderCode(rawCode);
                 booking = await db.Bookings
                     .AsNoTracking()
                     .Include(b => b.Event)
@@ -223,15 +253,125 @@ public static class BookingEndpoints
             if (booking is null)
             {
                 return Results.Problem(
-                    title: "Không tìm thấy đơn đặt vé",
-                    detail: $"Không tìm thấy đơn đặt vé khớp với mã '{trimmed}'.",
+                    title: "Không thể tra cứu đơn vé",
+                    detail: genericNotFoundMsg,
                     statusCode: StatusCodes.Status404NotFound);
             }
 
-            return Results.Ok(BookingDetailDto.FromEntity(booking));
+            // Kiểm tra yếu tố xác thực thứ hai (Email hoặc SĐT của đơn hoặc của tài khoản đã đặt đơn)
+            var ownerUser = await db.Users
+                .AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == booking.UserId, ct);
+
+            var contactEmail = rawContact.ToLowerInvariant();
+            var isContactPhone = VietnameseTextNormalizer.TryNormalizeVietnamPhone(rawContact, out var contactPhone);
+
+            var emailMatched =
+                (!string.IsNullOrWhiteSpace(booking.CustomerEmail) &&
+                 string.Equals(booking.CustomerEmail.Trim(), contactEmail, StringComparison.OrdinalIgnoreCase)) ||
+                (ownerUser is not null &&
+                 string.Equals(ownerUser.Email.Trim(), contactEmail, StringComparison.OrdinalIgnoreCase));
+
+            var phoneMatched = false;
+            if (isContactPhone)
+            {
+                if (!string.IsNullOrWhiteSpace(booking.CustomerPhone) &&
+                    VietnameseTextNormalizer.TryNormalizeVietnamPhone(booking.CustomerPhone, out var bookingPhone) &&
+                    bookingPhone == contactPhone)
+                {
+                    phoneMatched = true;
+                }
+                else if (ownerUser is not null &&
+                         VietnameseTextNormalizer.TryNormalizeVietnamPhone(ownerUser.Phone, out var ownerPhone) &&
+                         ownerPhone == contactPhone)
+                {
+                    phoneMatched = true;
+                }
+            }
+
+            if (!emailMatched && !phoneMatched)
+            {
+                // Báo lỗi chung chung — không tiết lộ mã đơn có tồn tại hay không
+                return Results.Problem(
+                    title: "Không thể tra cứu đơn vé",
+                    detail: genericNotFoundMsg,
+                    statusCode: StatusCodes.Status404NotFound);
+            }
+
+            var lookupToken = tokenService.IssueLookupToken(booking.Id);
+            return Results.Ok(new BookingLookupResponseDto
+            {
+                Booking = BookingDetailDto.FromEntity(booking),
+                LookupToken = lookupToken
+            });
         })
         .WithTags("Đặt vé (Bookings)")
-        .WithSummary("Tra cứu trạng thái xử lý của một đơn đặt vé theo GUID hoặc Mã đơn (VV-...)")
+        .WithSummary("Tra cứu đơn vé an toàn bằng Mã đơn + Email hoặc Số điện thoại đặt vé")
+        .Produces<BookingLookupResponseDto>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        // Giữ nguyên hợp đồng 5 API tối thiểu cho GET /bookings/{id} (GUID); chặn tra cứu ẩn danh không xác thực bằng mã VV-...
+        app.MapGet("/bookings/{idOrCode}", async (
+            string idOrCode,
+            HttpContext httpContext,
+            TicketDbContext db,
+            AuthTokenService tokenService,
+            CancellationToken ct) =>
+        {
+            var trimmed = idOrCode?.Trim() ?? string.Empty;
+
+            if (Guid.TryParse(trimmed, out var guidId))
+            {
+                var booking = await db.Bookings
+                    .AsNoTracking()
+                    .Include(b => b.Event)
+                    .FirstOrDefaultAsync(b => b.Id == guidId, ct);
+
+                if (booking is null)
+                {
+                    return Results.Problem(
+                        title: "Không tìm thấy đơn đặt vé",
+                        detail: "Không tìm thấy thông tin đơn đặt vé theo mã yêu cầu.",
+                        statusCode: StatusCodes.Status404NotFound);
+                }
+
+                return Results.Ok(BookingDetailDto.FromEntity(booking));
+            }
+
+            // Khi truy vấn bằng mã đơn công khai VV-... -> bắt buộc có Bearer của chính chủ đơn hoặc X-Lookup-Token hợp lệ
+            var normalizedCode = NormalizeOrderCode(trimmed);
+            var bookingByCode = await db.Bookings
+                .AsNoTracking()
+                .Include(b => b.Event)
+                .FirstOrDefaultAsync(
+                    b => b.TicketCode != null && b.TicketCode.ToUpper() == normalizedCode,
+                    ct);
+
+            var lookupToken = httpContext.Request.Headers["X-Lookup-Token"].FirstOrDefault();
+            var claims = tokenService.ValidateToken(httpContext.Request.Headers.Authorization.FirstOrDefault());
+
+            var authorizedByOwner = false;
+            if (bookingByCode is not null && claims is not null && claims.UserId == bookingByCode.UserId)
+            {
+                var u = await db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == claims.UserId, ct);
+                authorizedByOwner = u is not null && u.TokenVersion == claims.TokenVersion;
+            }
+
+            var authorizedByLookup = bookingByCode is not null &&
+                                     tokenService.ValidateLookupToken(lookupToken, bookingByCode.Id);
+
+            if (bookingByCode is null || (!authorizedByOwner && !authorizedByLookup))
+            {
+                return Results.Problem(
+                    title: "Yêu cầu xác thực thông tin tra cứu",
+                    detail: "Để bảo vệ thông tin cá nhân, vui lòng tra cứu mã đơn kèm email hoặc số điện thoại đã dùng khi đặt vé.",
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
+
+            return Results.Ok(BookingDetailDto.FromEntity(bookingByCode));
+        })
+        .WithTags("Đặt vé (Bookings)")
+        .WithSummary("Tra cứu trạng thái xử lý của một đơn đặt vé")
         .Produces<BookingDetailDto>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -255,17 +395,32 @@ public static class BookingEndpoints
             var authHeader = httpContext.Request.Headers.Authorization.FirstOrDefault();
             var claims = tokenService.ValidateToken(authHeader);
 
-            // Kiểm tra quyền truy cập dữ liệu vé cá nhân
-            var targetUserRecord = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == targetUserId, ct);
-            var isRealAccount = targetUserRecord is { IsDemoAccount: false } || targetUserId.StartsWith("usr-", StringComparison.OrdinalIgnoreCase);
-
-            if (claims is not null && !string.Equals(claims.UserId, targetUserId, StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(authHeader))
             {
-                return Results.Problem(
-                    title: "Không có quyền truy cập",
-                    detail: "Bạn chỉ có thể xem danh sách vé thuộc về tài khoản đang đăng nhập.",
-                    statusCode: StatusCodes.Status403Forbidden);
+                var tokenUser = claims is not null
+                    ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == claims.UserId, ct)
+                    : null;
+
+                if (claims is null || tokenUser is null || tokenUser.TokenVersion != claims.TokenVersion)
+                {
+                    return Results.Problem(
+                        title: "Phiên đăng nhập đã hết hiệu lực",
+                        detail: "Phiên đăng nhập cũ đã bị hủy hoặc hết hạn. Vui lòng đăng nhập lại.",
+                        statusCode: StatusCodes.Status401Unauthorized);
+                }
+
+                if (!string.Equals(claims.UserId, targetUserId, StringComparison.Ordinal))
+                {
+                    return Results.Problem(
+                        title: "Không có quyền truy cập",
+                        detail: "Bạn chỉ có thể xem danh sách vé thuộc về tài khoản đang đăng nhập.",
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
             }
+
+            var targetUserRecord = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == targetUserId, ct);
+            var isRealAccount = targetUserRecord is { IsDemoAccount: false } ||
+                                targetUserId.StartsWith("usr-", StringComparison.OrdinalIgnoreCase);
 
             if (isRealAccount && claims is null)
             {
@@ -288,7 +443,7 @@ public static class BookingEndpoints
         .WithSummary("Tra cứu danh sách vé của một người dùng (sắp xếp đơn mới nhất lên đầu)")
         .Produces<List<BookingDetailDto>>(StatusCodes.Status200OK);
 
-        // P1-5: Hủy vé phía người dùng (hoàn lại số vé nguyên tử & đồng bộ qua sự kiện miền / SignalR)
+        // Hủy vé phía người dùng: kiểm tra quyền thực sự ở API (Bearer chủ đơn HOẶC X-Lookup-Token hợp lệ HOẶC đúng phiên khách/demo)
         app.MapPost("/bookings/{id:guid}/cancel", async (
             Guid id,
             HttpContext httpContext,
@@ -303,7 +458,24 @@ public static class BookingEndpoints
             var correlationId = httpContext.GetCorrelationId();
 
             var authHeader = httpContext.Request.Headers.Authorization.FirstOrDefault();
+            var lookupToken = httpContext.Request.Headers["X-Lookup-Token"].FirstOrDefault();
+            var sessionUserId = httpContext.Request.Headers["X-Session-User-Id"].FirstOrDefault()?.Trim();
+
             var claims = tokenService.ValidateToken(authHeader);
+            if (!string.IsNullOrWhiteSpace(authHeader))
+            {
+                var tokenUser = claims is not null
+                    ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == claims.UserId, ct)
+                    : null;
+
+                if (claims is null || tokenUser is null || tokenUser.TokenVersion != claims.TokenVersion)
+                {
+                    return Results.Problem(
+                        title: "Phiên đăng nhập đã hết hiệu lực",
+                        detail: "Vui lòng đăng nhập lại để thực hiện thao tác này.",
+                        statusCode: StatusCodes.Status401Unauthorized);
+                }
+            }
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
@@ -324,13 +496,29 @@ public static class BookingEndpoints
                     statusCode: StatusCodes.Status404NotFound);
             }
 
-            var isRealOwner = booking.UserId.StartsWith("usr-", StringComparison.OrdinalIgnoreCase);
-            if ((claims is not null && claims.UserId != booking.UserId) || (isRealOwner && claims is null))
+            var hasValidLookupToken = tokenService.ValidateLookupToken(lookupToken, booking.Id);
+            var isAuthenticatedOwner = claims is not null &&
+                                       string.Equals(claims.UserId, booking.UserId, StringComparison.Ordinal);
+            var isRealAccountOwnerBooking = booking.UserId.StartsWith("usr-", StringComparison.OrdinalIgnoreCase);
+
+            var isAllowed = false;
+            if (hasValidLookupToken || isAuthenticatedOwner)
+            {
+                isAllowed = true;
+            }
+            else if (!isRealAccountOwnerBooking && claims is null)
+            {
+                // Đơn của khách vãng lai/demo: bắt buộc gửi đúng X-Session-User-Id khớp chủ đơn
+                isAllowed = !string.IsNullOrWhiteSpace(sessionUserId) &&
+                            string.Equals(sessionUserId, booking.UserId, StringComparison.Ordinal);
+            }
+
+            if (!isAllowed)
             {
                 await transaction.RollbackAsync(ct);
                 return Results.Problem(
-                    title: "Không có quyền hủy vé",
-                    detail: "Bạn chỉ có thể hủy đơn vé thuộc về tài khoản của mình.",
+                    title: "Không có quyền hủy đơn vé",
+                    detail: "Bạn cần đăng nhập đúng tài khoản đặt vé hoặc xác thực mã đơn kèm email/số điện thoại để hủy đơn này.",
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
@@ -350,8 +538,8 @@ public static class BookingEndpoints
             {
                 await transaction.RollbackAsync(ct);
                 return Results.Problem(
-                    title: "Đã quá thời hạn hủy vé",
-                    detail: "Theo chính sách hoàn hủy, vé chỉ được phép hủy tối thiểu 24 giờ trước thời điểm sự kiện diễn ra.",
+                    title: "Đã quá thời hạn hủy trực tuyến",
+                    detail: "Đơn này không hủy trực tuyến được vì sự kiện diễn ra trong vòng 24 giờ tới. Liên hệ hỗ trợ 1900 6868 nếu cần thay đổi.",
                     statusCode: StatusCodes.Status409Conflict);
             }
 
@@ -360,7 +548,6 @@ public static class BookingEndpoints
             booking.FailureReason = "Đã hủy theo yêu cầu của người đặt vé";
             booking.UpdatedAt = DateTimeOffset.UtcNow;
 
-            // Nếu đơn đã được xác nhận trừ vé trước đó -> hoàn lại số vé nguyên tử bằng SQL
             if (previousStatus == BookingStatuses.Confirmed)
             {
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -381,6 +568,7 @@ public static class BookingEndpoints
             var outcome = new BookingOutcomePayload
             {
                 BookingId = booking.Id,
+                TicketCode = booking.TicketCode,
                 EventId = updatedEvent.Id,
                 EventTitle = updatedEvent.Title,
                 UserId = booking.UserId,
@@ -421,9 +609,20 @@ public static class BookingEndpoints
             return Results.Ok(BookingDetailDto.FromEntity(booking));
         })
         .WithTags("Đặt vé (Bookings)")
-        .WithSummary("Hủy đơn đặt vé (hoàn lại số vé nguyên tử nếu đã xác nhận, tuân thủ thời hạn trước 24 giờ)");
+        .WithSummary("Hủy đơn đặt vé (có kiểm tra quyền thực sự ở API, hoàn vé nguyên tử trước 24 giờ)");
 
         return app;
+    }
+
+    private static string NormalizeOrderCode(string raw)
+    {
+        var normalizedCode = raw.Trim().ToUpperInvariant();
+        var parts = normalizedCode.Split('-');
+        if (parts.Length == 4 && parts[0] == "VV" && int.TryParse(parts[3], out _))
+        {
+            return $"{parts[0]}-{parts[1]}-{parts[2]}";
+        }
+        return normalizedCode;
     }
 
     private static CreateBookingAcceptedDto ToAcceptedDto(BookingEntity booking, bool isReplay) => new()

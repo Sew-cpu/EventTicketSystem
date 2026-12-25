@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Calendar,
@@ -23,6 +23,7 @@ import {
   generateTransactionKey,
 } from '../utils/formatters';
 import { CheckoutFormSubmission, CheckoutPanel } from './CheckoutPanel';
+import { useAccessibleModal } from '../hooks/useAccessibleModal';
 
 interface BookingModalProps {
   event: EventItem | null;
@@ -42,6 +43,7 @@ interface BookingModalProps {
   ) => void;
   onOpenPolicy: (doc: PolicyDocType) => void;
   onGoToMyTickets: () => void;
+  onNotify?: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 export const BookingModal: React.FC<BookingModalProps> = ({
@@ -57,12 +59,15 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   onSubmitBooking,
   onOpenPolicy,
   onGoToMyTickets,
+  onNotify,
 }) => {
   const [step, setStep] = useState<'overview' | 'checkout'>('overview');
   const [quantity, setQuantity] = useState(1);
   const [transactionKey, setTransactionKey] = useState(() =>
     generateTransactionKey('datve')
   );
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (event) {
@@ -72,17 +77,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
   }, [event?.id]);
 
-  // P0-6: Đóng modal bằng phím Escape
-  useEffect(() => {
-    if (!event) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSubmitting) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [event, isSubmitting, onClose]);
+  // MUST-FIX 6: Focus trap, đóng bằng Esc, focus vào hộp thoại khi mở và trả focus khi đóng
+  useAccessibleModal({
+    isOpen: Boolean(event),
+    onClose: () => {
+      if (!isSubmitting) onClose();
+    },
+    containerRef: modalRef,
+    initialFocusRef: closeBtnRef,
+    disableEscape: isSubmitting,
+  });
 
   if (!event) return null;
 
@@ -111,6 +115,8 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       aria-labelledby="quick-booking-modal-title"
     >
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
@@ -153,6 +159,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             </button>
 
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
@@ -257,6 +264,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 }
                 onOpenPolicy={onOpenPolicy}
                 onGoToMyTickets={onGoToMyTickets}
+                onNotify={onNotify}
               />
             </div>
           )}

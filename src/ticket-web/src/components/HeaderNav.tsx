@@ -282,7 +282,10 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                   <span className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
                     {getInitialsFromName(authSession.user.fullName)}
                   </span>
-                  <span className="max-w-[150px] truncate">
+                  <span
+                    className="max-w-[150px] truncate"
+                    title={authSession.user.fullName}
+                  >
                     {authSession.user.fullName}
                   </span>
                   <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />

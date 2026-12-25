@@ -111,9 +111,9 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({
           </div>
         </div>
 
-        {/* Dòng bản quyền động theo năm hệ thống + Công tắc nhỏ bật/tắt Chế độ Demo */}
+        {/* NICE-TO-HAVE 8 & MUST-FIX 7: Chuỗi bản quyền có khoảng trắng rõ ràng trong cả text nền */}
         <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
-          <p>© {currentYear} VéViệt — Đặt vé sự kiện trực tuyến. Bảo lưu mọi quyền.</p>
+          <p>{`© ${currentYear} VéViệt — Đặt vé sự kiện trực tuyến. Bảo lưu mọi quyền.`}</p>
 
           <button
             type="button"

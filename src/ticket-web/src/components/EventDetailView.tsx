@@ -50,6 +50,7 @@ interface EventDetailViewProps {
   ) => void;
   onOpenPolicy: (doc: PolicyDocType) => void;
   onGoToMyTickets: () => void;
+  onNotify: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 export const EventDetailView: React.FC<EventDetailViewProps> = ({
@@ -67,6 +68,7 @@ export const EventDetailView: React.FC<EventDetailViewProps> = ({
   onSubmitBooking,
   onOpenPolicy,
   onGoToMyTickets,
+  onNotify,
 }) => {
   const [quantity, setQuantity] = useState(1);
   const [showCheckout, setShowCheckout] = useState(false);
@@ -146,9 +148,18 @@ export const EventDetailView: React.FC<EventDetailViewProps> = ({
     try {
       await navigator.clipboard.writeText(window.location.href);
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      onNotify(
+        'success',
+        'Đã sao chép liên kết sự kiện',
+        'Bạn có thể dán liên kết để chia sẻ sự kiện này với bạn bè.'
+      );
+      setTimeout(() => setCopiedLink(false), 2500);
     } catch {
-      // Bỏ qua nếu không cho phép
+      onNotify(
+        'error',
+        'Không thể sao chép liên kết',
+        'Trình duyệt hiện không cho phép sao chép tự động.'
+      );
     }
   };
 
@@ -173,7 +184,7 @@ export const EventDetailView: React.FC<EventDetailViewProps> = ({
           {copiedLink ? (
             <>
               <Check className="w-4 h-4 text-emerald-600" />
-              Đã sao chép liên kết sự kiện
+              Đã sao chép
             </>
           ) : (
             <>
@@ -454,6 +465,7 @@ export const EventDetailView: React.FC<EventDetailViewProps> = ({
                 }
                 onOpenPolicy={onOpenPolicy}
                 onGoToMyTickets={onGoToMyTickets}
+                onNotify={onNotify}
               />
             )}
           </div>

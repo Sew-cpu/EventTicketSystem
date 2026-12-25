@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw,
   Calendar,
@@ -13,11 +13,13 @@ import {
   ExternalLink,
   Search,
   X,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import { BookingDetail, UserAccount } from '../types';
 import { StatusBadge } from './StatusBadge';
 import { TicketQrBlock } from './TicketQrBlock';
-import { fetchBookingById } from '../services/api';
+import { lookupBookingSecure } from '../services/api';
 import {
   ORDER_SERVICE_FEE_VND,
   buildChildTicketCodes,
@@ -26,6 +28,7 @@ import {
   formatFullTimestamp,
   getUnifiedOrderCode,
 } from '../utils/formatters';
+import { useAccessibleModal } from '../hooks/useAccessibleModal';
 
 interface MyTicketsViewProps {
   currentUser: UserAccount;
@@ -34,12 +37,32 @@ interface MyTicketsViewProps {
   bookings: BookingDetail[];
   isLoading: boolean;
   onRefresh: () => void;
-  onCancelBooking: (bookingId: string) => Promise<void>;
+  onCancelBooking: (
+    bookingId: string,
+    options?: { lookupToken?: string }
+  ) => Promise<void>;
   onExploreEvents: () => void;
   onOpenEventDetail: (eventId: string) => void;
+  onNotify: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 type TimeFilterTab = 'all' | 'upcoming' | 'past';
+
+function resolveCancelDisabledExplanation(b: BookingDetail): string {
+  if (b.cancelDisabledReason && b.cancelDisabledReason.trim().length > 0) {
+    return b.cancelDisabledReason;
+  }
+  if (b.status === 'Cancelled') {
+    return 'Đơn này đã được hủy trước đó.';
+  }
+  if (b.status === 'Rejected') {
+    return 'Đơn bị từ chối nên không áp dụng thao tác hủy.';
+  }
+  if (new Date(b.eventDate).getTime() <= Date.now()) {
+    return 'Sự kiện đã diễn ra nên đơn này không thể hủy trực tuyến.';
+  }
+  return 'Đơn này không hủy trực tuyến được vì sự kiện diễn ra trong vòng 24 giờ tới. Liên hệ hỗ trợ 1900 6868 nếu cần thay đổi.';
+}
 
 export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
   currentUser,
@@ -51,43 +74,89 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
   onCancelBooking,
   onExploreEvents,
   onOpenEventDetail,
+  onNotify,
 }) => {
   const [timeFilter, setTimeFilter] = useState<TimeFilterTab>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
   const [confirmCancelBooking, setConfirmCancelBooking] =
     useState<BookingDetail | null>(null);
+  const [confirmCancelLookupToken, setConfirmCancelLookupToken] = useState<
+    string | undefined
+  >(undefined);
   const [isCancelling, setIsCancelling] = useState(false);
 
-  // Điểm 6: Hỗ trợ tra cứu trực tiếp theo Mã đơn (VV-...)
+  // MUST-FIX 6: Refs cho focus trap và nút an toàn mặc định "Giữ lại vé"
+  const cancelDialogRef = useRef<HTMLDivElement | null>(null);
+  const keepTicketButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useAccessibleModal({
+    isOpen: Boolean(confirmCancelBooking),
+    onClose: () => {
+      if (!isCancelling) {
+        setConfirmCancelBooking(null);
+        setConfirmCancelLookupToken(undefined);
+      }
+    },
+    containerRef: cancelDialogRef,
+    initialFocusRef: keepTicketButtonRef,
+    disableEscape: isCancelling,
+  });
+
+  // MUST-FIX 2: Tra cứu mã đơn yêu cầu 2 yếu tố (Mã đơn + Email hoặc SĐT đặt vé)
   const [lookupCode, setLookupCode] = useState('');
+  const [lookupContact, setLookupContact] = useState('');
   const [lookupResult, setLookupResult] = useState<BookingDetail | null>(null);
+  const [lookupToken, setLookupToken] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
+
+  // MUST-FIX 2: Kết quả tra cứu không tồn tại dai dẳng qua đăng nhập / đăng xuất / đổi tài khoản
+  useEffect(() => {
+    setLookupResult(null);
+    setLookupToken(null);
+    setLookupError(null);
+    setLookupCode('');
+    setLookupContact('');
+  }, [currentUser.id, isRealAuthenticated]);
 
   const filteredBookings = useMemo(() => {
     const nowMs = Date.now();
     return bookings.filter((b) => {
+      // Không hiển thị trùng 2 thẻ giống hệt nhau trên cùng trang khi đơn đó đang mở ở panel tra cứu
+      if (lookupResult && b.bookingId === lookupResult.bookingId) {
+        return false;
+      }
       const eventMs = new Date(b.eventDate).getTime();
       if (timeFilter === 'upcoming') return eventMs >= nowMs;
       if (timeFilter === 'past') return eventMs < nowMs;
       return true;
     });
-  }, [bookings, timeFilter]);
+  }, [bookings, lookupResult, timeFilter]);
 
   const handleLookupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lookupCode.trim()) return;
+    if (!lookupCode.trim() || !lookupContact.trim()) {
+      setLookupError(
+        'Vui lòng nhập đầy đủ mã đơn và email hoặc số điện thoại đã dùng khi đặt vé.'
+      );
+      return;
+    }
+
     setIsLookingUp(true);
     setLookupError(null);
     setLookupResult(null);
+    setLookupToken(null);
+
     try {
-      const found = await fetchBookingById(lookupCode.trim());
-      setLookupResult(found);
+      const res = await lookupBookingSecure(lookupCode, lookupContact);
+      setLookupResult(res.booking);
+      setLookupToken(res.lookupToken);
     } catch (err) {
       setLookupError(
         err instanceof Error
           ? err.message
-          : 'Không tìm thấy đơn đặt vé khớp với mã đã nhập.'
+          : 'Không tìm thấy đơn đặt vé khớp với mã đơn và email/số điện thoại đã nhập.'
       );
     } finally {
       setIsLookingUp(false);
@@ -98,6 +167,7 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
     try {
       await navigator.clipboard.writeText(correlationId);
       setCopiedId(bookingId);
+      onNotify('success', 'Đã sao chép', `Đã sao chép mã truy vết ${correlationId}.`);
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
       // Bỏ qua nếu không được phép
@@ -108,18 +178,33 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
     if (!confirmCancelBooking) return;
     setIsCancelling(true);
     try {
-      await onCancelBooking(confirmCancelBooking.bookingId);
+      await onCancelBooking(confirmCancelBooking.bookingId, {
+        lookupToken: confirmCancelLookupToken,
+      });
       if (lookupResult?.bookingId === confirmCancelBooking.bookingId) {
-        const refreshed = await fetchBookingById(confirmCancelBooking.bookingId);
-        setLookupResult(refreshed);
+        setLookupResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'Cancelled',
+                canCancel: false,
+                cancelDisabledReason: 'Đơn này đã được hủy trước đó.',
+              }
+            : null
+        );
       }
       setConfirmCancelBooking(null);
+      setConfirmCancelLookupToken(undefined);
     } finally {
       setIsCancelling(false);
     }
   };
 
-  const renderTicketCard = (b: BookingDetail, highlightLookup = false) => {
+  const renderTicketCard = (
+    b: BookingDetail,
+    isFromLookup = false,
+    verifiedLookupToken?: string | null
+  ) => {
     const orderCode = getUnifiedOrderCode(b);
     const childCodes = buildChildTicketCodes(orderCode, b.quantity);
     const holderDisplay =
@@ -130,9 +215,9 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
 
     return (
       <article
-        key={`${highlightLookup ? 'lookup-' : ''}${b.bookingId}`}
+        key={`${isFromLookup ? 'lookup-' : ''}${b.bookingId}`}
         className={`bg-white rounded-3xl border shadow-sm hover:shadow-md transition-shadow overflow-hidden ${
-          highlightLookup
+          isFromLookup
             ? 'border-emerald-400 ring-2 ring-emerald-500/15'
             : 'border-slate-200'
         }`}
@@ -190,9 +275,14 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
               <div>
                 <p className="text-xs text-slate-600">Người nhận vé</p>
                 <p className="font-bold text-slate-900 break-words">{holderDisplay}</p>
-                {(b.customerEmail || b.customerPhone) && (
-                  <p className="text-xs text-slate-600 break-all mt-0.5">
-                    {[b.customerEmail, b.customerPhone].filter(Boolean).join(' · ')}
+                {b.customerEmail && (
+                  <p className="text-xs text-slate-600 break-words mt-0.5">
+                    {b.customerEmail}
+                  </p>
+                )}
+                {b.customerPhone && (
+                  <p className="text-xs font-mono text-slate-600 mt-0.5">
+                    {b.customerPhone}
                   </p>
                 )}
               </div>
@@ -200,7 +290,7 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
                 <p className="text-xs text-slate-600">Số lượng</p>
                 <p className="font-bold text-slate-900">{b.quantity} vé</p>
                 {b.quantity > 1 && (
-                  <p className="text-[11px] font-mono text-slate-600 mt-0.5">
+                  <p className="text-xs font-mono text-slate-600 mt-0.5">
                     {childCodes[0]} → {childCodes[childCodes.length - 1]}
                   </p>
                 )}
@@ -239,9 +329,11 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
               </div>
             )}
 
-            {b.status === 'Cancelled' && (
-              <div className="rounded-2xl bg-slate-100 border border-slate-200 p-3 text-xs text-slate-700 font-medium">
-                Đơn đặt vé mô phỏng đã được hủy và hoàn trả lại số lượng vé về sự kiện.
+            {/* MUST-FIX 1: Thẻ vé bị khóa hủy LUÔN giải thích rõ lý do ngay tại chỗ */}
+            {!b.canCancel && (
+              <div className="rounded-2xl bg-slate-100 border border-slate-200 px-3.5 py-2.5 flex items-start gap-2 text-xs text-slate-700">
+                <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                <span>{resolveCancelDisabledExplanation(b)}</span>
               </div>
             )}
 
@@ -272,8 +364,11 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
                 {b.canCancel && (
                   <button
                     type="button"
-                    onClick={() => setConfirmCancelBooking(b)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                    onClick={() => {
+                      setConfirmCancelBooking(b);
+                      setConfirmCancelLookupToken(verifiedLookupToken ?? undefined);
+                    }}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                   >
                     <Ban className="w-3.5 h-3.5" />
                     Hủy đơn vé
@@ -283,10 +378,14 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
             </div>
           </div>
 
-          {/* Cuống vé bên phải: Hiện Mã QR thật cho vé Đã xác nhận */}
+          {/* Cuống vé bên phải */}
           <div className="lg:w-64 bg-slate-50/90 border-t lg:border-t-0 lg:border-l border-dashed border-slate-300 p-6 flex flex-col items-center justify-center">
             {b.status === 'Confirmed' ? (
-              <TicketQrBlock booking={b} holderName={holderDisplay} />
+              <TicketQrBlock
+                booking={b}
+                holderName={holderDisplay}
+                onNotify={onNotify}
+              />
             ) : (
               <div className="text-center space-y-1.5 py-4">
                 <p className="text-xs text-slate-600 font-medium">Mã đơn</p>
@@ -308,7 +407,7 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Đầu trang Vé của tôi + Ô tra cứu mã đơn */}
+      {/* Đầu trang Vé của tôi + Form tra cứu 2 yếu tố bảo mật (MUST-FIX 2) */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -324,7 +423,7 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
                 : 'Vé của tôi'}
             </h1>
             <p className="text-sm text-slate-600 mt-1">
-              Xuất trình mã QR tại cổng sự kiện, tải ảnh vé PNG hoặc tra cứu nhanh bất kỳ đơn nào bằng mã đơn.
+              Xuất trình mã QR tại cổng sự kiện, tải ảnh vé PNG hoặc tra cứu đơn vé đã đặt bằng mã đơn kết hợp email/số điện thoại.
             </p>
           </div>
 
@@ -366,75 +465,106 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
           </div>
         </div>
 
-        {/* Điểm 6: Ô tra cứu đơn theo Mã đơn hiển thị (VV-YYMM-XXXXXX) */}
+        {/* MUST-FIX 2: Tra cứu yêu cầu Mã đơn + Email hoặc SĐT đã dùng khi đặt */}
         <form
           onSubmit={handleLookupSubmit}
-          className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5"
+          className="pt-4 border-t border-slate-100 space-y-2.5"
         >
-          <div className="relative flex-1">
-            <label htmlFor="ticket-code-lookup" className="sr-only">
-              Nhập mã đơn đặt vé để tra cứu
-            </label>
-            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="ticket-code-lookup"
-              type="text"
-              value={lookupCode}
-              onChange={(e) => setLookupCode(e.target.value)}
-              placeholder="Tra cứu theo mã đơn (ví dụ: VV-2612-XXXXXX)…"
-              className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
-            />
-            {lookupCode && (
-              <button
-                type="button"
-                onClick={() => {
-                  setLookupCode('');
-                  setLookupResult(null);
-                  setLookupError(null);
-                }}
-                aria-label="Xóa mã tra cứu"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-slate-100 text-slate-500 flex items-center justify-center"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              Tra cứu đơn vé (yêu cầu mã đơn kèm email hoặc số điện thoại đặt vé để bảo vệ thông tin cá nhân)
+            </span>
           </div>
-          <button
-            type="submit"
-            disabled={isLookingUp || !lookupCode.trim()}
-            className="min-h-[42px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            {isLookingUp && <Loader2 className="w-4 h-4 animate-spin" />}
-            Tra cứu mã đơn
-          </button>
-        </form>
 
-        {lookupError && (
-          <p className="text-xs font-semibold text-rose-600">{lookupError}</p>
-        )}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+            <div className="relative md:col-span-5">
+              <label htmlFor="ticket-code-lookup" className="sr-only">
+                Nhập mã đơn đặt vé
+              </label>
+              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="ticket-code-lookup"
+                type="text"
+                value={lookupCode}
+                onChange={(e) => setLookupCode(e.target.value)}
+                placeholder="Mã đơn (ví dụ: VV-2612-XXXXXX)"
+                className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
+              />
+            </div>
+
+            <div className="relative md:col-span-5">
+              <label htmlFor="ticket-contact-lookup" className="sr-only">
+                Email hoặc số điện thoại đã dùng khi đặt vé
+              </label>
+              <input
+                id="ticket-contact-lookup"
+                type="text"
+                value={lookupContact}
+                onChange={(e) => setLookupContact(e.target.value)}
+                placeholder="Email hoặc SĐT đặt vé (0901 234 499 / +84…)"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
+              />
+            </div>
+
+            <div className="md:col-span-2 flex gap-1.5">
+              <button
+                type="submit"
+                disabled={isLookingUp || !lookupCode.trim() || !lookupContact.trim()}
+                className="flex-1 min-h-[42px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                {isLookingUp && <Loader2 className="w-4 h-4 animate-spin" />}
+                Tra cứu
+              </button>
+              {(lookupResult || lookupError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLookupCode('');
+                    setLookupContact('');
+                    setLookupResult(null);
+                    setLookupToken(null);
+                    setLookupError(null);
+                  }}
+                  aria-label="Đóng kết quả tra cứu"
+                  className="w-10 min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {lookupError && (
+            <p className="text-xs font-semibold text-rose-600">{lookupError}</p>
+          )}
+        </form>
       </div>
 
-      {/* Kết quả tra cứu mã đơn trực tiếp */}
+      {/* Kết quả tra cứu mã đơn sau khi đã xác thực 2 yếu tố */}
       {lookupResult && (
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
             <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
-              Kết quả tra cứu mã đơn {getUnifiedOrderCode(lookupResult)}
+              Kết quả tra cứu đã xác thực · Mã đơn {getUnifiedOrderCode(lookupResult)}
             </p>
             <button
               type="button"
-              onClick={() => setLookupResult(null)}
+              onClick={() => {
+                setLookupResult(null);
+                setLookupToken(null);
+              }}
               className="text-xs font-bold text-slate-600 hover:text-slate-900"
             >
               Đóng kết quả tra cứu
             </button>
           </div>
-          {renderTicketCard(lookupResult, true)}
+          {renderTicketCard(lookupResult, true, lookupToken)}
         </div>
       )}
 
       {/* Danh sách thẻ vé của người dùng hiện tại */}
-      {filteredBookings.length === 0 ? (
+      {filteredBookings.length === 0 && !lookupResult ? (
         <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center space-y-4 shadow-sm">
           <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
             <Ticket className="w-8 h-8" />
@@ -458,24 +588,29 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
             Khám phá sự kiện
           </button>
         </div>
-      ) : (
+      ) : filteredBookings.length > 0 ? (
         <div className="space-y-5">
-          {filteredBookings.map((b) => renderTicketCard(b))}
+          {filteredBookings.map((b) => renderTicketCard(b, false, null))}
         </div>
-      )}
+      ) : null}
 
-      {/* Điểm 4: Hộp thoại xác nhận hủy vé khớp Hướng A (Đơn thanh toán mô phỏng — không thu tiền thật) */}
+      {/* MUST-FIX 6: Hộp thoại xác nhận hủy vé có Focus Trap, Esc, trả focus và focus mặc định vào nút an toàn "Giữ lại vé" */}
       {confirmCancelBooking && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
           onClick={() => {
-            if (!isCancelling) setConfirmCancelBooking(null);
+            if (!isCancelling) {
+              setConfirmCancelBooking(null);
+              setConfirmCancelLookupToken(undefined);
+            }
           }}
           role="dialog"
           aria-modal="true"
           aria-labelledby="cancel-ticket-dialog-title"
         >
           <div
+            ref={cancelDialogRef}
+            tabIndex={-1}
             className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
@@ -500,10 +635,14 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
 
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
+                ref={keepTicketButtonRef}
                 type="button"
                 disabled={isCancelling}
-                onClick={() => setConfirmCancelBooking(null)}
-                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold"
+                onClick={() => {
+                  setConfirmCancelBooking(null);
+                  setConfirmCancelLookupToken(undefined);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
               >
                 Giữ lại vé
               </button>
@@ -511,7 +650,7 @@ export const MyTicketsView: React.FC<MyTicketsViewProps> = ({
                 type="button"
                 disabled={isCancelling}
                 onClick={handleConfirmCancel}
-                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2"
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600"
               >
                 {isCancelling && <Loader2 className="w-4 h-4 animate-spin" />}
                 Xác nhận hủy đơn

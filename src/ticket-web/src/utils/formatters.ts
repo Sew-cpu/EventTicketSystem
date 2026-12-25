@@ -77,7 +77,8 @@ export function getInitialsFromName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'KH';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[parts.length - 2][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  // NICE-TO-HAVE 2: Lấy chữ cái đầu của từ đầu tiên và từ cuối cùng
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 export function getShortVietnameseName(fullName: string): string {
@@ -118,8 +119,32 @@ export function isValidEmail(email: string): boolean {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
 }
 
+/**
+ * MUST-FIX 5: Chuẩn hóa SĐT Việt Nam trước khi kiểm tra: bỏ khoảng trắng/dấu chấm/gạch ngang/ngoặc,
+ * chuyển đầu +84 hoặc 84 (11 số) sang 0. Không cắt ngắn âm thầm.
+ */
+export function normalizeVietnamPhone(raw: string): string {
+  if (!raw) return '';
+  let cleaned = raw.trim().replace(/[\s.\-()]/g, '');
+  if (cleaned.startsWith('+84')) {
+    cleaned = `0${cleaned.slice(3)}`;
+  } else if (cleaned.startsWith('84') && cleaned.length === 11) {
+    cleaned = `0${cleaned.slice(2)}`;
+  }
+  return cleaned;
+}
+
 export function isValidVietnamPhone(phone: string): boolean {
-  return /^0\d{9}$/.test(phone.trim());
+  const normalized = normalizeVietnamPhone(phone);
+  return /^0\d{9}$/.test(normalized);
+}
+
+/**
+ * NICE-TO-HAVE 1: Mật khẩu tối thiểu 8 ký tự gồm cả chữ cái và chữ số
+ */
+export function isStrongPassword(password: string): boolean {
+  if (!password || password.length < 8) return false;
+  return /[A-Za-z]/.test(password) && /\d/.test(password);
 }
 
 const currencyFormatter = new Intl.NumberFormat('vi-VN');

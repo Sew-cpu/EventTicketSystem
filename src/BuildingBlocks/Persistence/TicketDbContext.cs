@@ -91,6 +91,7 @@ public sealed class TicketDbContext(DbContextOptions<TicketDbContext> options) :
             entity.ToTable("AuditLogs");
             entity.HasKey(a => a.Id);
             entity.Property(a => a.EventType).HasMaxLength(100).IsRequired();
+            entity.Property(a => a.TicketCode).HasMaxLength(40);
             entity.Property(a => a.EventTitle).HasMaxLength(250).IsRequired();
             entity.Property(a => a.UserId).HasMaxLength(100).IsRequired();
             entity.Property(a => a.TotalAmountVnd).HasPrecision(18, 0).IsRequired();

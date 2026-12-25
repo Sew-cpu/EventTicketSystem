@@ -55,6 +55,7 @@ public sealed class UserEntity
     public string Email { get; set; } = string.Empty;
     public string Phone { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
+    public int TokenVersion { get; set; }
     public bool IsDemoAccount { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
@@ -73,6 +74,7 @@ public sealed class AuditLogEntity
     public Guid MessageEventId { get; set; }
     public string EventType { get; set; } = string.Empty;
     public Guid BookingId { get; set; }
+    public string? TicketCode { get; set; }
     public Guid EventId { get; set; }
     public string EventTitle { get; set; } = string.Empty;
     public string UserId { get; set; } = string.Empty;

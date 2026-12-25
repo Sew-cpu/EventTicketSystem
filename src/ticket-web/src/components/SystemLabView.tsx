@@ -48,6 +48,7 @@ interface SystemLabViewProps {
   isLoadingAudit: boolean;
   onRefreshAudit: () => Promise<void>;
   onRefreshAllData: () => Promise<void>;
+  onNotify: (tone: 'info' | 'success' | 'error', title: string, message: string) => void;
 }
 
 const ACOUSTIC_EVENT_ID = '11111111-1111-1111-1111-111111111101';
@@ -101,6 +102,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
   isLoadingAudit,
   onRefreshAudit,
   onRefreshAllData,
+  onNotify,
 }) => {
   const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
@@ -145,7 +147,17 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
     setScenarioError(null);
     try {
       await resetDemoTickets();
+      // NICE-TO-HAVE 3: Xóa sạch toàn bộ panel kết quả kiểm thử cũ & hiện toast thông báo
+      setRaceResult(null);
+      setDupResult(null);
+      setPaymentResult(null);
+      setPoisonResult(null);
       await onRefreshAllData();
+      onNotify(
+        'success',
+        'Đã đặt lại dữ liệu mẫu',
+        'Số vé mẫu của các sự kiện đã được khôi phục và các kết quả kiểm thử cũ đã được làm sạch.'
+      );
     } catch (err) {
       setScenarioError(
         err instanceof Error ? err.message : 'Không thể khôi phục dữ liệu mẫu.'
@@ -422,7 +434,7 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
               1. Kiểm thử 10 luồng đồng thời tranh 3 vé cuối
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Đưa sự kiện <span className="font-semibold text-slate-800">Đêm nhạc Acoustic: Mùa thu Hà Nội</span> về đúng 3 vé còn lại, sau đó bắn đồng thời 10 luồng mua vé để chứng minh không bán lố (0 oversell).
+              Đưa sự kiện <span className="font-semibold text-slate-800">Đêm nhạc Acoustic: Mùa thu Hà Nội</span> về đúng 3 vé còn lại, sau đó bắn đồng thời 10 luồng mua vé để kiểm chứng khóa nguyên tử SQL (atomic lock) và chống bán vượt số vé (overselling).
             </p>
           </div>
 
@@ -717,16 +729,16 @@ export const SystemLabView: React.FC<SystemLabViewProps> = ({
                       )}
                     </td>
                     <td className="py-3.5 px-4">
-                      <p className="font-bold text-slate-900 line-clamp-1">{log.eventTitle}</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="font-bold text-slate-900 break-words">{log.eventTitle}</p>
+                      <p className="text-xs text-slate-600">
                         {getUserVietnameseName(log.userId)} · {log.quantity} vé ·{' '}
-                        <span className="font-semibold text-slate-700">
+                        <span className="font-semibold text-slate-800">
                           {formatCurrencyVnd(log.totalAmountVnd)}
                         </span>
                       </p>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-xs font-bold text-slate-700">
-                      {getUnifiedOrderCode({ bookingId: log.bookingId })}
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-xs font-bold text-slate-800">
+                      {log.ticketCode || getUnifiedOrderCode({ bookingId: log.bookingId })}
                     </td>
                     <td className="py-3.5 pl-4 whitespace-nowrap text-right">
                       <div className="inline-flex items-center gap-2">

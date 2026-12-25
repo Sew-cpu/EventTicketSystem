@@ -27,6 +27,7 @@ builder.Services.AddSingleton(rabbitOptions);
 builder.Services.AddSingleton<RabbitMqConnectionProvider>();
 builder.Services.AddSingleton<IBookingJobPublisher, BookingJobPublisher>();
 builder.Services.AddSingleton<AuthTokenService>();
+builder.Services.AddSingleton<PasswordResetOtpService>();
 builder.Services.AddSignalR();
 builder.Services.AddHostedService<SignalRUpdatesConsumerService>();
 

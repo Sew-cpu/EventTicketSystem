@@ -353,9 +353,12 @@ public static class SeedData
                 "Email" character varying(200) NOT NULL,
                 "Phone" character varying(30) NOT NULL,
                 "PasswordHash" character varying(300) NOT NULL,
+                "TokenVersion" integer NOT NULL DEFAULT 0,
                 "IsDemoAccount" boolean NOT NULL DEFAULT FALSE,
                 "CreatedAt" timestamp with time zone NOT NULL DEFAULT NOW()
             );
+            ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "TokenVersion" integer NOT NULL DEFAULT 0;
+            ALTER TABLE "AuditLogs" ADD COLUMN IF NOT EXISTS "TicketCode" character varying(40) NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Email" ON "Users" ("Email");
             """;
 
